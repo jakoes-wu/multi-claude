@@ -69,7 +69,14 @@ steps to reproduce. You should receive a reply within a week.
 - `multi-claude artifacts` reads the session files of every account and
   prints the title, description, URL and local source path of each
   artifact published from them. Control characters are removed before
-  printing. Nothing is saved or sent anywhere; no credential is read.
+  printing. Nothing is sent anywhere and no credential is read. To skip
+  unchanged files next time, it keeps a scan cache at
+  `~/.config/multi-claude/artifacts-cache.json` (mode 0600): for each
+  session file, its full path, size, modification time, how far it was
+  read and two SHA-256 hashes; the description of every Artifact call in
+  it, including failed ones; and the title, URL, source path, working
+  directory and time of each artifact published from it. Delete the file
+  at any time; it is rebuilt.
 - `multi-claude handoff` appends one line per copy to
   `~/.config/multi-claude/handoffs.jsonl` (mode 0600): the session id,
   the project folder name, the two account directories, and the size and

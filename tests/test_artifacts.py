@@ -9,6 +9,8 @@ import io
 import json
 import os
 import sys
+import time
+import unittest
 from unittest import mock
 
 from helpers import SRC, CliTestCase
@@ -102,7 +104,8 @@ class ParseTest(ArtifactTestCase):
         path = os.path.join(self.tmp, "s.jsonl")
         with open(path, "w") as handle:
             handle.write(text)
-        return artifacts.scan_file(path, "-p", relpath)[0]
+        result = artifacts.scan_file(path, "-p", relpath)
+        return result.complete + result.partial
 
     def test_r1_publish_fields(self):
         found = self.scan(self.publish(URL1, title="T1", path="/tmp/a.html") + self.publish(URL3, title="T3"))
@@ -607,3 +610,288 @@ class LocalIndexTest(ArtifactTestCase):
         result = self.run_cli("artifacts")
         self.assertEqual(result.code, 1, result)
         self.assertIn("must be an absolute path or start with ~", result.err)
+
+
+class ScanCacheTest(ArtifactTestCase):
+    """方案 feature-artifacts-cache §8：有缓存时的结果必须与删掉缓存重跑完全相同。"""
+
+    def cache_path(self):
+        return os.path.join(self.state, artifacts.SCAN_CACHE)
+
+    def collect(self):
+        with mock.patch.object(artifacts.platform, "state_dir", return_value=self.state):
+            return artifacts.collect([("a", self.dir_a), ("b", self.dir_b)])
+
+    def check(self):
+        """先用缓存跑，再删缓存重跑，两次结果必须相同；返回用缓存那次的结果。"""
+        cached = self.collect()
+        if os.path.exists(self.cache_path()):
+            os.unlink(self.cache_path())
+        self.assertEqual(cached, self.collect())
+        return cached
+
+    def urls(self, result):
+        return sorted(item.url for item in result[0])
+
+    def scans(self):
+        """记录 _scan_handle 的调用：(文件名, 起点)。"""
+        calls = []
+        real = artifacts._scan_handle
+
+        def spy(handle, project, relpath, expected, start, uses):
+            calls.append((os.path.basename(handle.name), start))
+            return real(handle, project, relpath, expected, start, uses)
+        return calls, mock.patch.object(artifacts, "_scan_handle", side_effect=spy)
+
+    def age(self, path):
+        old = time.time() - 3600
+        os.utime(path, (old, old))
+
+    def test_c1_unchanged_file_not_read(self):
+        path = self.session(self.dir_a, self.publish(URL1, title="中文标题", when=None))
+        sub = os.path.join(self.project_dir(self.dir_a), SID, "subagents", "agent-x.jsonl")
+        os.makedirs(os.path.dirname(sub))
+        with open(sub, "w") as handle:
+            handle.write(self.publish(URL2, cwd=""))
+        self.age(path)
+        self.age(sub)
+        first = self.collect()
+        calls, patch = self.scans()
+        with patch, mock.patch.object(artifacts, "_range_digest", wraps=artifacts._range_digest) as digest:
+            second = self.collect()
+        self.assertEqual((calls, digest.call_count), ([], 0))
+        self.assertEqual(first, second)
+        self.assertEqual(self.urls(second), [URL1, URL2])
+        self.assertEqual(self.check(), second)
+
+    def test_c2_appended_publish_read_incrementally(self):
+        path = self.session(self.dir_a, self.publish(URL1))
+        self.collect()
+        self.append(path, self.publish(URL2, when="2026-10-02T00:00:00.000Z"))
+        calls, patch = self.scans()
+        with patch:
+            result = self.collect()
+        self.assertEqual(len(calls), 1)
+        self.assertGreater(calls[0][1], 0)
+        self.assertEqual(self.urls(result), [URL1, URL2])
+        self.assertEqual(self.check(), result)
+
+    def test_c3_tool_use_before_result_after(self):
+        use, done, _ = self.publish(URL1).split("\n")
+        path = self.session(self.dir_a, use + "\n")
+        self.assertEqual(self.urls(self.collect()), [])
+        self.append(path, done + "\n")
+        self.assertEqual(self.urls(self.check()), [URL1])
+
+    def test_c4_result_line_repeated_after_cache(self):
+        use, done, _ = self.publish(URL1).split("\n")
+        path = self.session(self.dir_a, use + "\n" + done + "\n")
+        self.collect()
+        self.append(path, done.replace('"res-', '"res2-') + "\n")
+        result = self.check()
+        self.assertEqual(self.urls(result), [URL1])
+        self.assertEqual(result[0][0].publishes, 2)
+
+    def test_c5_last_line_without_newline(self):
+        text = self.publish(URL1)
+        path = self.session(self.dir_a, text[:-1])
+        self.assertEqual(self.urls(self.collect()), [URL1])
+        self.assertEqual(self.urls(self.collect()), [URL1])
+        with open(self.cache_path()) as handle:
+            entry = json.load(handle)["files"][path]
+        self.assertEqual(entry["publishes"], [])
+        self.age(path)
+        self.assertEqual(self.urls(self.collect()), [URL1])
+        self.append(path, "\n" + self.publish(URL2, when="2026-10-02T00:00:00.000Z"))
+        self.assertEqual(self.urls(self.check()), [URL1, URL2])
+
+    def test_c6_replaced_file(self):
+        path = self.session(self.dir_a, self.publish(URL1))
+        self.collect()
+        other = path + ".new"
+        with open(other, "w") as handle:
+            handle.write(self.publish(URL2))
+        os.replace(other, path)
+        self.assertEqual(self.urls(self.check()), [URL2])
+
+    def test_c7_truncated_file(self):
+        path = self.session(self.dir_a, self.publish(URL1) + self.publish(URL2))
+        self.collect()
+        with open(path, "w") as handle:
+            handle.write(self.publish(URL3))
+        self.assertEqual(self.urls(self.check()), [URL3])
+
+    def test_c8_rewritten_tail_rescanned(self):
+        """改写落在开头 4 KB 之外、上次读到处之前 4 KB 以内，长度不变：靠末尾核对发现，整份重读。"""
+        pad = json.dumps({"type": "x", "pad": "a" * 9000}) + "\n"
+        path = self.session(self.dir_a, pad + self.publish(URL1, title="Abc"))
+        self.collect()
+        with open(path, "r+b") as handle:
+            data = handle.read()
+            self.assertGreater(data.index(b'"Abc"'), len(data) - 4096)
+            handle.seek(0)
+            handle.write(data.replace(b'"Abc"', b'"Xyz"'))
+        self.append(path, self.publish(URL2, when="2026-10-02T00:00:00.000Z"))
+        calls, patch = self.scans()
+        with patch:
+            result = self.collect()
+        self.assertEqual(calls, [(os.path.basename(path), 0)])
+        self.assertEqual(sorted(item.title for item in result[0]), ["Title", "Xyz"])
+        self.assertEqual(self.check(), result)
+
+    def test_c8b_same_size_rewrite_right_after_cache(self):
+        """缓存后马上等长改写（修改时间可能落在同一时钟刻度）：不能凭大小和修改时间判没变。"""
+        path = self.session(self.dir_a, self.publish(URL1, title="Abc"))
+        self.collect()
+        stat = os.stat(path)
+        with open(path, "r+b") as handle:
+            data = handle.read()
+            handle.seek(0)
+            handle.write(data.replace(b'"Abc"', b'"Xyz"'))
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        self.assertEqual([item.title for item in self.collect()[0]], ["Xyz"])
+
+    def test_c8c_record_id_fallback(self):
+        """结果行没有 uuid 时 record_id 用 url|timestamp；缓存读回后仍能与副本合并。"""
+        use, done, _ = self.publish(URL1).split("\n")
+        record = json.loads(done)
+        del record["uuid"]
+        path = self.session(self.dir_a, use + "\n" + json.dumps(record) + "\n")
+        self.collect()
+        self.append(path, self.publish(URL2, when="2026-10-02T00:00:00.000Z"))
+        self.assertEqual(self.urls(self.check()), [URL1, URL2])
+
+    def test_c8d_lone_surrogate_in_description(self):
+        """截断的 emoji 在会话里是孤立代理字符；写缓存不能让命令失败。"""
+        use, done, _ = self.publish(URL1, description="bad \ud83d end").split("\n")
+        self.session(self.dir_a, use + "\n")
+        self.assertEqual(self.urls(self.collect()), [])
+        self.assertTrue(os.path.exists(self.cache_path()))
+        self.assertEqual(self.urls(self.collect()), [])
+
+    def test_c9_rewritten_prefix_head(self):
+        self.seed_log()
+        path_a = self.session(self.dir_a, self.publish(URL1))
+        self.ok("handoff", "b", "--from", "a", "--session", SID, cwd=self.project)
+        os.unlink(path_a)
+        self.collect()
+        path_b = os.path.join(self.project_dir(self.dir_b), SID + ".jsonl")
+        with open(path_b, "r+b") as handle:
+            data = handle.read()
+            handle.seek(0)
+            handle.write(data.replace(b"/tmp/x.html", b"/tmp/y.html", 1))
+        self.assertEqual(self.check()[0][0].ownership, artifacts.OWNERSHIP_UNCERTAIN)
+
+    def test_c9b_rewritten_prefix_middle(self):
+        """改写落在开头 4 KB 之后、交接复制的范围内、又不碰末尾 4 KB：走增量，靠重算前缀判出来。"""
+        self.seed_log()
+        pad = json.dumps({"type": "x", "pad": "a" * 12000}) + "\n"
+        path_a = self.session(self.dir_a, pad + self.publish(URL1))
+        self.ok("handoff", "b", "--from", "a", "--session", SID, cwd=self.project)
+        os.unlink(path_a)
+        self.assertEqual(self.collect()[0][0].ownership, artifacts.OWNERSHIP_RECORDED)
+        path_b = os.path.join(self.project_dir(self.dir_b), SID + ".jsonl")
+        with open(path_b, "r+b") as handle:
+            handle.seek(5000)
+            handle.write(b"b")
+        self.append(path_b, self.publish(URL2, when="2026-10-02T00:00:00.000Z"))
+        calls, patch = self.scans()
+        with patch:
+            result = self.collect()
+        self.assertEqual(len(calls), 1)
+        self.assertGreater(calls[0][1], 0)
+        owners = {item.url: item.ownership for item in result[0]}
+        self.assertEqual(owners[URL1], artifacts.OWNERSHIP_UNCERTAIN)
+        self.assertEqual(self.check(), result)
+
+    def test_c10_new_handoff_after_cache(self):
+        self.seed_log()
+        self.session(self.dir_a, self.publish(URL1))
+        self.collect()
+        self.ok("handoff", "b", "--from", "a", "--session", SID, cwd=self.project)
+        item = self.check()[0][0]
+        self.assertEqual((item.accounts, item.ownership), (["a"], artifacts.OWNERSHIP_RECORDED))
+
+    def test_c11_unreadable_after_cache(self):
+        path = self.session(self.dir_a, self.publish(URL1))
+        self.age(path)
+        self.collect()
+        real_open = open
+
+        def fake_open(name, *args, **kwargs):
+            if name == path:
+                raise PermissionError(name)
+            return real_open(name, *args, **kwargs)
+        with mock.patch("builtins.open", side_effect=fake_open):
+            found, skipped, _bad = self.collect()
+        self.assertEqual(([item.url for item in found], skipped), ([], 1))
+        with mock.patch("builtins.open", side_effect=fake_open):
+            os.unlink(self.cache_path())
+            self.assertEqual(self.collect(), (found, skipped, _bad))
+
+    def test_c12_bad_cache_ignored_and_rewritten(self):
+        self.session(self.dir_a, self.publish(URL1))
+        os.makedirs(self.state, exist_ok=True)
+        for content in ("not json", json.dumps({"v": 1, "tool": "0.0.0", "files": {}}),
+                        json.dumps({"v": 99, "tool": artifacts.__version__, "files": {}}),
+                        json.dumps({"v": 1, "tool": artifacts.__version__, "files": {"x": 1}})):
+            with open(self.cache_path(), "w") as handle:
+                handle.write(content)
+            self.assertEqual(self.urls(self.collect()), [URL1])
+            with open(self.cache_path()) as handle:
+                data = json.load(handle)
+            self.assertEqual((data["v"], data["tool"], len(data["files"])),
+                             (artifacts.SCAN_CACHE_VERSION, artifacts.__version__, 1))
+
+    def test_c12b_bad_entry_rescanned(self):
+        # 两条发布：不带时区的时间要与另一条带时区的一起排序才会出错
+        path = self.session(self.dir_a, self.publish(URL1), self.publish(URL2, when="2026-10-02T00:00:00.000Z"))
+        expected = self.collect()
+        with open(self.cache_path()) as handle:
+            good = json.load(handle)
+        empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+        def naive(entry):
+            entry["publishes"][0][5] = "2026-10-01T00:00:00"
+
+        def negative_end(entry):
+            entry.update(end=-5, head=empty, tail=empty)
+        for spoil in (lambda entry: entry.update(publishes=[["bad"]]), naive, negative_end):
+            data = json.loads(json.dumps(good))
+            spoil(data["files"][path])
+            with open(self.cache_path(), "w") as handle:
+                json.dump(data, handle)
+            self.assertEqual(self.collect(), expected)
+
+    def test_c12c_deeply_nested_cache(self):
+        self.session(self.dir_a, self.publish(URL1))
+        os.makedirs(self.state, exist_ok=True)
+        with open(self.cache_path(), "w") as handle:
+            handle.write("[" * 100000 + "]" * 100000)
+        self.assertEqual(self.urls(self.collect()), [URL1])
+
+    def test_c13_cache_write_failure(self):
+        self.session(self.dir_a, self.publish(URL1))
+        with mock.patch.object(artifacts.fsutil, "atomic_write", side_effect=OSError("read-only")):
+            self.assertEqual(self.urls(self.collect()), [URL1])
+        self.assertFalse(os.path.exists(self.cache_path()))
+
+    def test_c14_deleted_session_dropped(self):
+        path = self.session(self.dir_a, self.publish(URL1))
+        self.collect()
+        os.unlink(path)
+        self.assertEqual(self.urls(self.collect()), [])
+        with open(self.cache_path()) as handle:
+            self.assertEqual(json.load(handle)["files"], {})
+
+    @unittest.skipIf(sys.platform == "win32", "Windows 没有这套权限位")
+    def test_c15_cache_mode(self):
+        self.session(self.dir_a, self.publish(URL1))
+        self.collect()
+        self.assertEqual(os.stat(self.cache_path()).st_mode & 0o777, 0o600)
+
+    def test_c16_cli_output_same_with_cache(self):
+        self.session(self.dir_a, self.publish(URL1), self.publish(URL2, when="2026-10-02T00:00:00.000Z"))
+        first = self.ok("artifacts", "--json", "--limit", "0").out
+        self.assertTrue(os.path.exists(self.cache_path()))
+        self.assertEqual(self.ok("artifacts", "--json", "--limit", "0").out, first)

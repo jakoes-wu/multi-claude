@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `multi-claude artifacts` keeps a scan cache at `~/.config/multi-claude/artifacts-cache.json` (mode 0600) and,
+  from the second run on, reads only what was added to each session file since the last run. On a machine with
+  about 5 GB of session files a run went from about 12 seconds to about 0.4 seconds. A file that was replaced,
+  shortened, or rewritten at its start or just before the point last read is read in full again. Deleting the
+  cache file makes the next run read everything again.
+
 ## [0.20.0] - 2026-12-07
 
 ### Added
