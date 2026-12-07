@@ -429,3 +429,181 @@ class CliTest(ArtifactTestCase):
         item = self.listing()[URL1]
         self.assertEqual(item["accounts"], ["default"])
         self.assertIn("--resume " + SID, item["resume"])
+
+
+class LocalIndexTest(ArtifactTestCase):
+    """本地产物清单：登记、合并列出、坏清单（方案 feature-local-artifacts §8）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.notes = os.path.join(self.home, "notes")
+        self.page = self.write(os.path.join(self.notes, "pages", "replays.html"), "<p>")
+        self.index = os.path.join(self.notes, "_index", "artifacts.json")
+
+    def write_index(self, items, base="..", **extra):
+        data = dict(extra, items=items)
+        if base is not None:
+            data["base"] = base
+        self.write(self.index, json.dumps(data))
+
+    def config_bytes(self):
+        with open(os.path.join(self.state, "config.json"), "rb") as handle:
+            return handle.read()
+
+    def three_items(self):
+        self.write_index([
+            {"title": "Replays 6019", "entry": "pages/replays.html", "date": "2026-10-02", "desc": "runs",
+             "tags": ["dlzy"], "project": "catkin_ws", "task": "pullfix"},
+            {"title": "Gone page", "entry": "pages/gone.html", "date": "2026-10-04"},
+            {"title": "No entry", "date": "2026-10-05"}])
+
+    def test_no_index_output_unchanged(self):
+        self.session(self.dir_a, self.publish(URL1))
+        before = self.config_bytes()
+        out = self.ok("artifacts").out
+        self.assertNotIn("local", out)
+        payload = json.loads(self.ok("artifacts", "--json").out)
+        self.assertEqual((payload["local"], payload["local_total"]), ([], 0))
+        self.assertNotIn("local_artifacts", self.config_data())
+        self.assertEqual(self.config_bytes(), before)
+
+    def test_rows_missing_and_skipped(self):
+        self.three_items()
+        result = self.ok("artifacts", "--add-index", self.index)
+        self.assertIn("2 page(s), 1 item(s) skipped", result.err + result.out)
+        result = self.ok("artifacts")
+        rows = [line for line in result.out.splitlines() if "  local  " in line]
+        self.assertEqual(len(rows), 2, result)
+        # 更新的在前；不存在的标 (missing)，主目录写成 ~
+        self.assertIn("Gone page", rows[0])
+        self.assertTrue(rows[0].endswith(os.path.join("~", "notes", "pages", "gone.html") + "  (missing)"), rows[0])
+        self.assertIn("2026-10-02", rows[1])
+        self.assertTrue(rows[1].endswith(os.path.join("~", "notes", "pages", "replays.html")), rows[1])
+        self.assertIn("skipped 1 item(s) without title or entry", result.err)
+
+    def test_base_forms(self):
+        cases = [(None, "../pages/replays.html"), ("..", "pages/replays.html"),
+                 (self.notes, "pages/replays.html"), ("..", self.page), ("..", "~/notes/pages/replays.html")]
+        for base, entry in cases:
+            self.write_index([{"title": "T", "entry": entry}], base=base)
+            self.ok("artifacts", "--add-index", self.index)
+            item = json.loads(self.ok("artifacts", "--json").out)["local"][0]
+            self.assertEqual((item["path"], item["path_exists"]), (self.page, True), (base, entry))
+
+    def test_mixed_order_and_limit(self):
+        self.session(self.dir_a, self.publish(URL1, when="2026-10-01T12:00:00.000Z"),
+                     self.publish(URL2, when="2026-10-03T12:00:00.000Z"))
+        self.write_index([{"title": "Local mid", "entry": "pages/replays.html", "date": "2026-10-02"},
+                          {"title": "Local undated", "entry": "pages/replays.html"}])
+        self.ok("artifacts", "--add-index", self.index)
+        lines = self.ok("artifacts").out.splitlines()
+        self.assertIn(URL2, lines[1])
+        self.assertIn("Local mid", lines[2])
+        self.assertIn(URL1, lines[3])
+        self.assertIn("Local undated", lines[4])
+        lines = self.ok("artifacts", "--limit", "2").out.splitlines()
+        self.assertEqual(lines[-1], "showing 2 of 4 artifacts; use --limit 0 for all, or --grep TEXT to narrow")
+        payload = json.loads(self.ok("artifacts", "--json", "--limit", "2").out)
+        self.assertEqual((len(payload["artifacts"]), payload["total"], len(payload["local"]), payload["local_total"]),
+                         (1, 2, 1, 2))
+
+    def test_grep_no_local_and_name(self):
+        self.three_items()
+        self.ok("artifacts", "--add-index", self.index)
+        self.session(self.dir_a, self.publish(URL1, title="Other"))
+        for needle in ("DLZY", "catkin_ws", "pullfix", "runs", "replays.html"):
+            payload = json.loads(self.ok("artifacts", "--json", "--grep", needle).out)
+            self.assertEqual(([item["title"] for item in payload["local"]], payload["artifacts"]),
+                             (["Replays 6019"], []), needle)
+        self.assertNotIn("  local  ", self.ok("artifacts", "--no-local").out)
+        result = self.ok("artifacts", "a")
+        self.assertNotIn("  local  ", result.out)
+        self.assertNotIn("skipped", result.err)
+
+    def test_broken_index_only_warns(self):
+        self.three_items()
+        self.ok("artifacts", "--add-index", self.index)
+        self.session(self.dir_a, self.publish(URL1))
+        for content, reason in (("not json", "not valid JSON"), ('{"items": {}}', "no 'items' list"),
+                                ('{"base": 3, "items": []}', "'base' must be a non-empty string")):
+            self.write(self.index, content)
+            result = self.ok("artifacts")
+            self.assertIn(URL1, result.out)
+            self.assertIn("could not read local artifact index {}: {}".format(self.index, reason), result.err)
+        os.unlink(self.index)
+        result = self.ok("artifacts")
+        self.assertIn(URL1, result.out)
+        self.assertIn("could not read local artifact index", result.err)
+        self.assertIn("unreadable: ", self.ok("artifacts", "--indexes").out)
+
+    def test_add_repeat_and_remove(self):
+        before = self.config_bytes()
+        result = self.run_cli("artifacts", "--add-index", os.path.join(self.notes, "nope.json"))
+        self.assertEqual(result.code, 1, result)
+        self.assertIn("cannot register local index", result.err)
+        self.write(self.index, "not json")
+        self.assertEqual(self.run_cli("artifacts", "--add-index", self.index).code, 1)
+        self.assertEqual(self.config_bytes(), before)
+        self.three_items()
+        self.ok("artifacts", "--add-index", "~/notes/_index/artifacts.json")
+        self.assertEqual(self.config_data()["local_artifacts"], {"indexes": ["~/notes/_index/artifacts.json"]})
+        added = self.config_bytes()
+        # 每次出完交互页都会自动重跑：同一份清单的任意写法都只报条数、不改配置
+        for spelling in (self.index, "~/notes/_index/artifacts.json"):
+            result = self.ok("artifacts", "--add-index", spelling)
+            self.assertIn("already registered (2 page(s), 1 item(s) skipped", result.err + result.out)
+        result = self.ok("artifacts", "--add-index", "_index/artifacts.json", cwd=self.notes)
+        self.assertIn("already registered", result.err + result.out)
+        self.assertEqual(self.config_bytes(), added)
+        out = self.ok("artifacts", "--indexes").out.splitlines()
+        self.assertEqual(out[1].split(), ["~/notes/_index/artifacts.json", "2", "1", "item(s)", "skipped"])
+        self.ok("artifacts", "--remove-index", self.index)
+        self.assertEqual(self.config_bytes(), before)
+        result = self.ok("artifacts", "--remove-index", self.index)
+        self.assertIn("is not registered", result.err + result.out)
+        self.assertIn("no local indexes registered", self.ok("artifacts", "--indexes").out)
+
+    def test_relative_path_stored_absolute(self):
+        self.three_items()
+        self.ok("artifacts", "--add-index", "_index/artifacts.json", cwd=self.notes)
+        self.assertEqual(self.config_data()["local_artifacts"]["indexes"], [self.index])
+
+    def test_option_conflicts(self):
+        self.three_items()
+        for extra in (["--grep", "x"], ["--json"], ["a"], ["--no-local"], ["--remove-index", self.index],
+                      ["--indexes"]):
+            result = self.run_cli("artifacts", "--add-index", self.index, *extra)
+            self.assertEqual(result.code, 2, (extra, result))
+        self.assertEqual(self.run_cli("artifacts", "--indexes", "--limit", "3").code, 2)
+
+    def test_json_local_fields(self):
+        self.three_items()
+        self.ok("artifacts", "--add-index", self.index)
+        self.session(self.dir_a, self.publish(URL1))
+        payload = json.loads(self.ok("artifacts", "--json").out)
+        self.assertEqual(sorted(payload["artifacts"][0]), sorted([
+            "url", "title", "description", "accounts", "ownership", "first_published", "last_published",
+            "publishes", "directory", "project", "session_id", "path", "path_exists", "audience", "resume"]))
+        self.assertEqual((payload["total"], payload["local_total"]), (1, 2))
+        item = next(item for item in payload["local"] if item["title"] == "Replays 6019")
+        self.assertEqual(item, {"title": "Replays 6019", "description": "runs", "path": self.page,
+                                "path_exists": True, "date": "2026-10-02", "tags": ["dlzy"],
+                                "project": "catkin_ws", "task": "pullfix", "index": self.index})
+
+    def test_apply_keeps_indexes(self):
+        self.three_items()
+        self.ok("artifacts", "--add-index", self.index)
+        data = self.config_data()
+        data["local_artifacts"] = {"indexes": ["/elsewhere/x.json"]}
+        path = self.write(os.path.join(self.tmp, "other.json"), json.dumps(data))
+        result = self.ok("apply", "-f", path)
+        self.assertIn("'local_artifacts' in", result.err)
+        self.assertEqual(self.config_data()["local_artifacts"], {"indexes": [self.index]})
+
+    def test_bad_config_value_rejected(self):
+        data = self.config_data()
+        data["local_artifacts"] = {"indexes": ["relative.json"]}
+        self.write(os.path.join(self.state, "config.json"), json.dumps(data))
+        result = self.run_cli("artifacts")
+        self.assertEqual(result.code, 1, result)
+        self.assertIn("must be an absolute path or start with ~", result.err)

@@ -37,6 +37,7 @@ ALLOWED_EXIT = {
     "multi-claude doctor --network": (1, "test mode without MULTI_CLAUDE_TEST_NETCHECK_TARGETS sends nothing "
                                          "and reports every target as an error"),
     "multi-claude clash-api auto": (1, "the sandbox has no running Clash / mihomo to find"),
+    "multi-claude artifacts --add-index ~/notes/artifacts.json": (1, "the sandbox has no such index file"),
 }
 
 

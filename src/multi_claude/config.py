@@ -130,7 +130,8 @@ class Config(object):
     def __init__(self, root: str, bin_dir: str, shared_dir: Optional[str], shared_items: List[str],
                  accounts: Dict[str, Account], defaults_env: Optional[Dict[str, str]] = None,
                  defaults_args: Optional[List[str]] = None, route_rules: Optional[List[RouteRule]] = None,
-                 route_default: Optional[str] = None, clash_api: Optional["ClashApi"] = None) -> None:
+                 route_default: Optional[str] = None, clash_api: Optional["ClashApi"] = None,
+                 local_artifact_indexes: Optional[List[str]] = None) -> None:
         self.root = root
         self.bin_dir = bin_dir
         self.shared_dir = shared_dir
@@ -145,6 +146,9 @@ class Config(object):
         self.route_default = route_default
         # Clash / mihomo 外部控制接口；本机状态，None 表示未设置。
         self.clash_api = clash_api
+        # artifacts 命令额外读取的本地产物清单（本机文件路径，按登记原文保存，可带 ~）；本机状态，
+        # 空表示没用这项功能，此时配置文件里不出现 local_artifacts（方案 feature-local-artifacts）。
+        self.local_artifact_indexes = list(local_artifact_indexes or [])
 
     @property
     def routes_enabled(self) -> bool:
@@ -182,7 +186,7 @@ class Config(object):
         return Config(self.root, self.bin_dir, self.shared_dir, self.shared_items,
                       {key: value.copy() for key, value in self.accounts.items()},
                       dict(self.defaults_env), list(self.defaults_args), list(self.route_rules), self.route_default,
-                      self.clash_api)
+                      self.clash_api, list(self.local_artifact_indexes))
 
     def to_dict(self) -> dict:
         data = {
@@ -198,6 +202,8 @@ class Config(object):
         # 只在设置过时写出：没用这项功能的配置内容不变。
         if self.clash_api is not None:
             data["clash_api"] = self.clash_api.to_dict()
+        if self.local_artifact_indexes:
+            data["local_artifacts"] = {"indexes": list(self.local_artifact_indexes)}
         return data
 
 
@@ -294,8 +300,9 @@ def parse_config(raw: str, source: str) -> Config:
     _check_dirs(accounts, source)
     route_rules, route_default = _parse_routes(data.get("routes", {}), source)
     clash_api = _parse_clash_api(data.get("clash_api"), source)
+    local_indexes = _parse_local_artifacts(data.get("local_artifacts"), source)
     return Config(root, bin_dir, shared_dir, shared_items, accounts, defaults_env, defaults_args,
-                  route_rules, route_default, clash_api)
+                  route_rules, route_default, clash_api, local_indexes)
 
 
 def _check_dirs(accounts: Dict[str, Account], source: str) -> None:
@@ -697,6 +704,32 @@ def _parse_net_check(value: object, where: str) -> NetCheck:
     if not isinstance(clash, bool):
         raise ConfigError("{}: 'net_check.clash' must be true or false".format(where))
     return NetCheck(level, country, clash, clash)
+
+
+def check_local_index_path(path: object) -> str:
+    """本地产物清单路径必须是单行的绝对路径或 ~ 开头：相对路径会随运行目录变，结果不可预期。"""
+    if not isinstance(path, str) or not path or "\n" in path or "\r" in path or "\0" in path:
+        raise ValueError("must be a non-empty single-line string")
+    if not (os.path.isabs(path) or path == "~" or path.startswith("~/") or path.startswith("~" + os.sep)):
+        raise ValueError("{!r} must be an absolute path or start with ~".format(path))
+    return path
+
+
+def _parse_local_artifacts(value: object, source: str) -> List[str]:
+    if value is None:
+        return []
+    if not isinstance(value, dict):
+        raise ConfigError("{}: 'local_artifacts' must be an object".format(source))
+    indexes = value.get("indexes", [])
+    if not isinstance(indexes, list):
+        raise ConfigError("{}: 'local_artifacts.indexes' must be a list".format(source))
+    result: List[str] = []
+    for item in indexes:
+        try:
+            result.append(check_local_index_path(item))
+        except ValueError as exc:
+            raise ConfigError("{}: 'local_artifacts.indexes': {}".format(source, exc))
+    return result
 
 
 def _parse_clash_api(value: object, source: str) -> Optional[ClashApi]:

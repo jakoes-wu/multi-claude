@@ -31,7 +31,7 @@ POSITIONAL_KINDS = {
 # 所以不能写成 choices，只在补全时给出这几个关键字。同一位置 argparse 有 choices 时以 argparse 为准。
 EXTRA_POSITIONAL = {("proxy", 1): ("off", "inherit"), ("clash-api", 0): ("auto", "off")}
 # 选项值是路径、应按文件补全的选项。
-PATH_OPTIONS = ("-f", "--file", "--root", "--bin-dir", "--shared-dir")
+PATH_OPTIONS = ("-f", "--file", "--root", "--bin-dir", "--shared-dir", "--add-index", "--remove-index")
 # 选项值是账号名的选项。
 NAME_OPTIONS = ("--default", "--from", "--config-from")
 # 选项值是共享项名的选项；候选在按 Tab 时调用 `multi-claude list --shared-items` 现查，

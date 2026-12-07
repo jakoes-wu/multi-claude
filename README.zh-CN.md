@@ -441,7 +441,38 @@ multi-claude artifacts --json             # 全部匹配：源文件（path、pa
 - `a,b ?` 表示判断不出所有者：会话是在 multi-claude 开始记录交接之前复制的（0.12.0 之前，或升级后第一次 `handoff` 之前），或者记录没能写入，或者副本开头已不是当初复制过去的内容。这样的 artifact 在每个有副本的账号下都会列出。
 - 只能找到本机 Claude Code 会话里发布的：在 claude.ai 网页或桌面端发布的、会话已删的都找不到。不读 `handoff --force` 留下的备份。`migrate-default` 之前对 `~/.claude` 的交接记录，迁移后对应不上新账号。
 - 源文件通常在 Claude 的临时 scratchpad 里，常常已经不在：`--path` 会标出 `(missing)`，`--json` 的 `path_exists` 同样说明。发布时没有本地文件的显示 `(no source file)`。`--path` 与 `--cmd` 同时给时，路径在前。
-- 默认显示最近的 30 条；`--limit N` 可以改，`--limit 0` 显示全部。这个命令只读，只在本机运行：它读会话文件，把会话里的标题、说明和路径打印出来，不保存也不发往任何地方。
+- 默认显示最近的 30 条；`--limit N` 可以改，`--limit 0` 显示全部。列出时只读，只在本机运行：它读会话文件，把会话里的标题、说明和路径打印出来，不保存也不发往任何地方。
+
+#### 留在本机的页面
+
+没有发布、只存成本地文件的页面，也可以列进同一张表：用一个 JSON 清单记下它们，登记一次即可：
+
+```bash
+multi-claude artifacts --add-index ~/notes/_index/artifacts.json   # 报告清单里有几个页面
+multi-claude artifacts --grep replay
+# Replay comparison   local    2026-12-07        ~/notes/robot/replays.html
+multi-claude artifacts --indexes          # 已登记的清单、各自的页面数和读取错误
+multi-claude artifacts --remove-index ~/notes/_index/artifacts.json
+multi-claude artifacts --no-local         # 这次不列本地页面
+```
+
+清单只读不写，只用下面这些键，其余一律忽略：
+
+```json
+{
+  "base": "..",
+  "items": [
+    {"title": "Replay comparison", "entry": "robot/replays.html", "date": "2026-12-07",
+     "desc": "five replays side by side", "tags": ["robot"], "project": "robot", "task": "replays"}
+  ]
+}
+```
+
+- `title` 和 `entry` 必填，缺了的条目跳过并警告。`entry` 可以是绝对路径、`~/` 开头的路径，或相对 `base` 的路径。`base` 缺省为清单文件所在的文件夹；`base` 是相对路径时同样相对这个文件夹。
+- 本地页面的账号列写 `local`，时间列写 `date`，与已发布的 artifact 一起按时间排序；没有合法 `date` 的排在最后。文件已经不在的标 `(missing)`。`--grep` 还会搜 `desc`、`tags`、`project` 和 `task`。
+- `--add-index` 拒绝不存在的文件和不符合上述格式的文件。同一个文件再登记一次不改任何东西，只报告页面数，所以生成清单的脚本可以每次都运行它。相对路径会存成绝对路径。
+- 登记的清单存在 `config.json` 的 `local_artifacts` 下，属于本机设置：`apply -f` 保留当前的，忽略文件里的这个键。更早的 multi-claude 版本不认这个键，下次写配置时会把它丢掉；降级后要重新登记。
+- 读不了的清单只打印警告，其余照常列出。`artifacts 名称` 不列本地页面，因为它们不属于任何账号。`--json` 里本地页面单独放在 `local` 列表并附 `local_total`；`artifacts` 和 `total` 仍只计已发布的，但 `--limit` 把本地页面也算在内，所以给了限制时 `artifacts` 里的条数可能变少。
 
 ### 把会话交给另一个账号
 
@@ -628,7 +659,8 @@ multi-claude remove main         # 注销账号
 | `multi-claude code 名称 [路径] [-- 参数 ...]` | 以账号环境打开一个独立的 VS Code 实例（实验功能） |
 | `multi-claude handoff 目标 [--from 名称] [--session ID] [--force]` | 把一条会话复制到另一个账号，并打印在那边续聊的命令 |
 | `multi-claude sessions [名称] [--grep 文字] [--limit N] [--cmd] [--json]` | 列出所有账号、所有目录下的会话，最近更新的在前；加 `--cmd` 再附续聊命令；也可写成 `conversations` |
-| `multi-claude artifacts [名称] [--grep 文字] [--limit N] [--path] [--cmd] [--json]` | 列出所有账号的会话里发布过的 artifact，最近的在前，并标出所属账号；`--path` 附本地源文件，`--cmd` 附续聊命令 |
+| `multi-claude artifacts [名称] [--grep 文字] [--limit N] [--path] [--cmd] [--no-local] [--json]` | 列出所有账号的会话里发布过的 artifact，最近的在前，并标出所属账号；`--path` 附本地源文件，`--cmd` 附续聊命令。登记过的本地清单里的页面一并列出，`--no-local` 时不列 |
+| `multi-claude artifacts --add-index 文件 \| --remove-index 文件 \| --indexes` | 登记、撤销或查看 `artifacts` 要列出页面的本地清单 |
 | `multi-claude statusline install\|uninstall 文件` | 包装设置文件里的 statusLine 命令，让 `usage` 拿到更新的数值；或还原它 |
 | `multi-claude completion --install\|--uninstall [SHELL]` | 往 shell 配置文件加上 Tab 补全（升级后自动跟上），或删掉 |
 | `multi-claude completion bash\|zsh\|fish\|powershell` | 输出 shell 补全脚本 |
