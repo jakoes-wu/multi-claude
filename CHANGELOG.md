@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `multi-claude artifacts` also lists the pages of local JSON indexes, for pages kept as local files instead of
+  being published. Register an index with `artifacts --add-index FILE`, remove it with `--remove-index FILE`,
+  and see the registered ones with `--indexes`; `--no-local` leaves the pages out once. Registering the same
+  file again only reports its page count. Local pages show `local` as the account and are sorted with the
+  published artifacts; `--json` lists them in a separate `local` list with `local_total`.
+
+### Changed
+
+- The configuration gains a `local_artifacts` key once an index is registered. Versions before this one ignore
+  it, but drop it the next time they write the configuration; register the index again after a downgrade.
+
 ## [0.19.0] - 2026-11-05
 
 ### Added

@@ -450,7 +450,38 @@ multi-claude artifacts --json             # every match: source file (path, path
 - `a,b ?` means the owner is unknown: the session was copied before multi-claude recorded handoffs (before 0.12.0, or before the first `handoff` after upgrading), or the record could not be written, or the copy no longer starts with the bytes that were copied. The artifact is listed under every account that has a copy.
 - Only artifacts published from Claude Code sessions on this machine are found: not those made on claude.ai or in the desktop app, and not those whose session was deleted. Backups made by `handoff --force` are not read. A handoff recorded for `~/.claude` before `migrate-default` no longer matches the account it became.
 - The source file is usually in Claude's temporary scratchpad and is often gone: `--path` marks it `(missing)`, and `path_exists` in `--json` tells the same. An artifact published without a local file shows `(no source file)`. With both `--path` and `--cmd`, the path comes first.
-- It shows the 30 most recent artifacts; `--limit N` changes that and `--limit 0` shows all. The command is read-only and stays on this machine: it reads the session files, prints titles, descriptions and paths taken from your sessions, and saves or sends nothing.
+- It shows the 30 most recent artifacts; `--limit N` changes that and `--limit 0` shows all. Listing is read-only and stays on this machine: it reads the session files, prints titles, descriptions and paths taken from your sessions, and saves or sends nothing.
+
+#### Pages kept on this machine
+
+Pages you keep as local files instead of publishing can be listed in the same table. Keep a JSON index of them and register it once:
+
+```bash
+multi-claude artifacts --add-index ~/notes/_index/artifacts.json   # reports how many pages it lists
+multi-claude artifacts --grep replay
+# Replay comparison   local    2026-12-07        ~/notes/robot/replays.html
+multi-claude artifacts --indexes          # the registered indexes, page counts and read errors
+multi-claude artifacts --remove-index ~/notes/_index/artifacts.json
+multi-claude artifacts --no-local         # leave the local pages out this time
+```
+
+The index is read, never written. Only these keys are used; any others are ignored:
+
+```json
+{
+  "base": "..",
+  "items": [
+    {"title": "Replay comparison", "entry": "robot/replays.html", "date": "2026-12-07",
+     "desc": "five replays side by side", "tags": ["robot"], "project": "robot", "task": "replays"}
+  ]
+}
+```
+
+- `title` and `entry` are required; an item without them is skipped with a warning. `entry` is an absolute path, a path starting with `~/`, or a path relative to `base`. `base` defaults to the folder of the index file; a relative `base` is relative to that folder too.
+- Local pages show `local` as the account and the `date` as the time, and are sorted together with published artifacts; an item without a valid `date` goes last. A page whose file no longer exists is marked `(missing)`. `--grep` also searches `desc`, `tags`, `project` and `task`.
+- `--add-index` refuses a file that does not exist or is not such an index. Registering the same file again changes nothing and only reports its page count, so a script that builds the index can run it every time. A relative path is saved as an absolute path.
+- The registered indexes are saved in `config.json` under `local_artifacts` and belong to this machine: `apply -f` keeps the current ones and ignores the key in the file. Older versions of multi-claude ignore the key but drop it the next time they write the configuration; register the index again after a downgrade.
+- An index that cannot be read prints a warning and the rest is still listed. `artifacts NAME` lists no local pages, since they belong to no account. In `--json`, local pages are in a separate `local` list with `local_total`; `artifacts` and `total` still count published artifacts only, but `--limit` counts local pages too, so with a limit `artifacts` may hold fewer items.
 
 ### Handing a session over to another account
 
@@ -637,7 +668,8 @@ Every command's `--help` ends with examples you can copy, covering its options, 
 | `multi-claude code NAME [PATH] [-- ARGS ...]` | Open a separate VS Code instance with the account's environment (experimental). |
 | `multi-claude handoff TARGET [--from NAME] [--session ID] [--force]` | Copy a session to another account and print the command that resumes it there. |
 | `multi-claude sessions [NAME] [--grep TEXT] [--limit N] [--cmd] [--json]` | List the sessions of every account and directory, newest first; `--cmd` adds the command that resumes each. Also `conversations`. |
-| `multi-claude artifacts [NAME] [--grep TEXT] [--limit N] [--path] [--cmd] [--json]` | List the artifacts published from the sessions of every account, newest first, with the account that owns each; `--path` adds the local source file, `--cmd` the command that resumes the session. |
+| `multi-claude artifacts [NAME] [--grep TEXT] [--limit N] [--path] [--cmd] [--no-local] [--json]` | List the artifacts published from the sessions of every account, newest first, with the account that owns each; `--path` adds the local source file, `--cmd` the command that resumes the session. Pages of the registered local indexes are listed too, unless `--no-local`. |
+| `multi-claude artifacts --add-index FILE \| --remove-index FILE \| --indexes` | Register, unregister or show the local indexes whose pages `artifacts` lists. |
 | `multi-claude statusline install\|uninstall FILE` | Wrap the statusLine command in a settings file so that `usage` gets fresh numbers, or restore it. |
 | `multi-claude completion --install\|--uninstall [SHELL]` | Add tab completion to your shell profile (kept current after upgrades), or remove it. |
 | `multi-claude completion bash\|zsh\|fish\|powershell` | Print a shell completion script. |

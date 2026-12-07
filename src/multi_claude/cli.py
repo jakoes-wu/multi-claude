@@ -21,13 +21,15 @@ import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from typing import List, NamedTuple, Optional, Tuple
 
-from . import (__version__, accounts, artifacts, bundle, completion, doctor, history, hook, identity, launcher, migrate,
-               plan, platform, refresh, restore, routes, sessions, shellpath, shellrc, statusline, usage)
+from . import (__version__, accounts, artifacts, bundle, completion, doctor, history, hook, identity, launcher,
+               localartifacts, migrate, plan, platform, refresh, restore, routes, sessions, shellpath, shellrc,
+               statusline, usage)
 from .actions import LOG_PREFIX, error, info, warn
 from .config import (DEFAULT_SHARED_DIR, DEFAULT_SHARED_ITEMS, IDENTITY_DEFAULT, IDENTITY_DIR, NET_CHECK_LEVELS,
                      NETCHECK_SKIP_ENV, Account, ClashApi, Config, ConfigError, RouteRule, normalize_clash_address,
                      normalize_country, is_unshareable, load_config, normalize_proxy, parse_config, validate_env_key, validate_name,
-                     validate_renews, validate_route_path, validate_value, config_path)
+                     validate_renews, validate_route_path, validate_value, config_path,
+                     check_local_index_path)
 from .env import account_env
 from .fsutil import KIND_FILE, KIND_LINK, KIND_MISSING, atomic_write, entry_kind, expand, read_text
 from .lock import LockBusyError, WriteLock
@@ -313,6 +315,10 @@ _SUBCOMMAND_EXAMPLES = {
         ("multi-claude artifacts work --grep report", "one account, matching text"),
         ("multi-claude artifacts --path --cmd", "with the source file and the resume command"),
         ("multi-claude artifacts --limit 0 --json", "every artifact, for scripts"),
+        ("multi-claude artifacts --add-index ~/notes/artifacts.json", "also list the local pages in this index"),
+        ("multi-claude artifacts --indexes", "the registered local indexes and their page counts"),
+        ("multi-claude artifacts --remove-index ~/notes/artifacts.json", "stop listing the pages of that index"),
+        ("multi-claude artifacts --no-local", "published artifacts only, this time"),
     ],
 }
 
@@ -563,8 +569,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_sessions.add_argument("--json", action="store_true", help="print machine-readable JSON")
 
     p_artifacts = sub.add_parser("artifacts", description="list the artifacts published from the Claude sessions of "
-                                                   "every account on this machine, newest first: "
-                                                   "artifacts [NAME] [--grep TEXT] [--limit N] [--path] [--cmd] [--json]")
+                                                   "every account on this machine, and the local pages of the "
+                                                   "registered local indexes, newest first: "
+                                                   "artifacts [NAME] [--grep TEXT] [--limit N] [--path] [--cmd] "
+                                                   "[--no-local] [--json]; artifacts --add-index FILE | "
+                                                   "--remove-index FILE | --indexes")
     p_artifacts.add_argument("name", nargs="?", metavar="NAME",
                              help="only artifacts owned by this account (`default` is the unregistered ~/.claude)")
     p_artifacts.add_argument("--grep", metavar="TEXT",
@@ -578,7 +587,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_artifacts.add_argument("--path", action="store_true",
                              help="also print, below each artifact, the local file it was published from, marked "
                                   "(missing) when it no longer exists")
+    p_artifacts.add_argument("--no-local", action="store_true",
+                             help="leave out the local pages of the registered local indexes")
     p_artifacts.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    # 登记本地清单的三个动作彼此互斥，也不能与上面的查询参数同用（_check_artifacts_index_args 里检查）
+    index_mode = p_artifacts.add_mutually_exclusive_group()
+    index_mode.add_argument("--add-index", metavar="FILE",
+                            help="register a local index (a JSON file with an 'items' list) whose pages are listed "
+                                 "too; registering it again only reports its page count")
+    index_mode.add_argument("--remove-index", metavar="FILE", help="stop listing the pages of this local index")
+    index_mode.add_argument("--indexes", action="store_true",
+                            help="show the registered local indexes and how many pages each lists")
+    # 登记 / 撤销走 dispatch 的收敛写入，那里要读这两个写命令的公共选项；artifacts 不提供它们
+    p_artifacts.set_defaults(dry_run=False, verbose=False)
     # add、set、list 的示例在 add_parser 时已传入；其余子命令在这里统一挂上（键必须是已定义的子命令名）。
     for name, examples in _SUBCOMMAND_EXAMPLES.items():
         _attach_examples(sub.choices[name], examples)
@@ -750,8 +771,25 @@ def main(argv: Optional[List[str]] = None) -> int:
             # 只读：不加写锁，迁移未完成时也放行（与 list、usage 相同）。
             return cmd_sessions(args.name, args.grep, args.limit, args.json, args.cmd)
         if args.command == "artifacts":
-            # 只读：不加写锁，迁移未完成时也放行（与 sessions 相同）。
-            return cmd_artifacts(args.name, args.grep, args.limit, args.json, args.cmd, args.path)
+            _check_artifacts_index_args(args)
+            if args.indexes:
+                return cmd_artifacts_indexes()
+            if args.add_index is not None:
+                # 出完交互页会自动重跑登记：已登记时在这里只读地报条数，不加锁、不写配置
+                done = _precheck_add_index(args.add_index)
+                if done is not None:
+                    return done
+            elif args.remove_index is not None:
+                # 撤销一份没登记的清单什么都不用写：只读提示，不加锁、迁移未完成时也放行
+                config, _ = load_config()
+                if _registered_index(config, args.remove_index) is None:
+                    info("local index {} is not registered".format(args.remove_index))
+                    return accounts.EXIT_OK
+            else:
+                # 只读：不加写锁，迁移未完成时也放行（与 sessions 相同）。
+                return cmd_artifacts(args.name, args.grep, args.limit, args.json, args.cmd, args.path,
+                                     local=not args.no_local)
+            # 登记新清单或撤销：与其它写命令一样走写锁与收敛写入
         if args.command == "which":
             return cmd_which(args.path)
         if args.command == "statusline":
@@ -973,6 +1011,10 @@ def dispatch(args: argparse.Namespace) -> int:
         _apply_netcheck_changes(new, account, args)
     elif args.command == "clash-api":
         new.clash_api = _clash_api_from_args(args)
+    elif args.command == "artifacts":
+        done = _change_local_indexes(new, args)
+        if done is not None:
+            return done
     elif args.command == "env":
         target, assignments = _env_target(args)
         env = new.defaults_env if target is None else _registered(new, target).env
@@ -1022,6 +1064,12 @@ def dispatch(args: argparse.Namespace) -> int:
             renamed[0], renamed[1], accounts.account_dir(new, renamed[1])))
     if code == accounts.EXIT_OK and config_copy is not None:
         code = _copy_settings(config_copy, args.dry_run)
+    if args.command == "artifacts" and code == accounts.EXIT_OK:
+        if args.add_index is not None:
+            info("registered local index {} ({})".format(new.local_artifact_indexes[-1], _index_count_text(
+                localartifacts.read_index(new.local_artifact_indexes[-1]))))
+        else:
+            info("removed local index {}".format(args.remove_index))
     if args.command == "netcheck" and code == accounts.EXIT_OK and not args.dry_run:
         changed = new.find(args.name)
         if changed is not None:
@@ -1956,11 +2004,21 @@ def _load_apply_file(path: str, old: Config) -> Config:
         clash_written = True
         del document["clash_api"]
         raw = json.dumps(document)
+    # 本地产物清单同样是本机状态（路径只在这台机器上有意义），处理方式与 clash_api 相同
+    indexes_written = False
+    if isinstance(document, dict) and "local_artifacts" in document:
+        indexes_written = True
+        del document["local_artifacts"]
+        raw = json.dumps(document)
     new = parse_config(raw, path)
     if clash_written:
         warn("'clash_api' in {} is ignored; it is a setting of this machine, change it with "
              "`multi-claude clash-api`".format(path))
+    if indexes_written:
+        warn("'local_artifacts' in {} is ignored; it is a setting of this machine, change it with "
+             "`multi-claude artifacts --add-index` / `--remove-index`".format(path))
     new.clash_api = old.clash_api
+    new.local_artifact_indexes = list(old.local_artifact_indexes)
     skipped = set()
     for name, account in list(new.accounts.items()):
         current = old.find(account.name)
@@ -2673,12 +2731,15 @@ _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
 def cmd_artifacts(name: Optional[str], grep: Optional[str], limit: Optional[int], as_json: bool,
-                  show_cmd: bool = False, show_path: bool = False) -> int:
+                  show_cmd: bool = False, show_path: bool = False, local: bool = True) -> int:
     """只读列出本机各账号会话里发布过的 artifact，最近发布的在前（方案 feature-artifact-list）。
 
     归属判定要看到所有副本，所以无论 NAME 是什么都扫全部账号目录，最后才按 NAME 过滤。
     会打印 artifact 标题、说明和源文件路径（来自会话内容），不保存、不联网、不读凭据。
     show_cmd、show_path 只影响文本输出；JSON 始终带 resume、path、path_exists。
+
+    另把登记过的本地清单里的页面（账号列写 local）按时间混排进同一张表（方案 feature-local-artifacts）。
+    本地页面不属于任何账号，所以指定 NAME 或 local 为假时不读清单；清单读不了只警告，不影响退出码。
     """
     if limit is not None and limit < 0:
         raise UsageError("--limit must be 0 or more")
@@ -2715,34 +2776,52 @@ def cmd_artifacts(name: Optional[str], grep: Optional[str], limit: Optional[int]
                 publish.path or "", publish.session_id)):
             continue
         entries.append(artifact)
-    entries.sort(key=lambda artifact: (-artifacts._time_key(artifact.last_published), artifact.url))
-    total = len(entries)
+    pages = _local_pages(config, needle) if wanted is None and local and exists else []
+    published_total, local_total = len(entries), len(pages)
+    # 已发布与本地页面统一按时间排序、统一套 --limit；两者都没有时间的排最后（与 artifacts._time_key 同规则）
+    merged: list = [(artifact.last_published, artifact.url, artifact) for artifact in entries]
+    merged += [(page.date, page.path, page) for page in pages]
+    merged.sort(key=lambda row: (-artifacts._time_key(row[0]), row[1]))
+    total = len(merged)
     if limit is None:
         limit = 0 if as_json else _ARTIFACTS_TEXT_LIMIT
     if limit:
-        entries = entries[:limit]
+        merged = merged[:limit]
+    shown = [row[2] for row in merged]
+    entries = [item for item in shown if not isinstance(item, localartifacts.LocalArtifact)]
     if skipped:
         warn("skipped {} session file(s) that could not be read".format(skipped))
     if bad_lines:
         warn("ignored {} unreadable line(s) in {}".format(bad_lines, artifacts.log_path()))
     if as_json:
+        # 只加键：artifacts、total 与改前含义相同（只计已发布），本地页面单列在 local、local_total
         _print_json({"schema_version": 1, "artifacts": [_artifact_json(artifact, by_name) for artifact in entries],
-                     "total": total, "skipped": skipped})
+                     "total": published_total, "skipped": skipped,
+                     "local": [_local_page_json(item) for item in shown
+                               if isinstance(item, localartifacts.LocalArtifact)],
+                     "local_total": local_total})
         return accounts.EXIT_OK
-    if not entries:
+    if not shown:
         print("no artifacts found")
         return accounts.EXIT_OK
     rows = [["TITLE", "ACCOUNT", "UPDATED", "URL"]]
-    for artifact in entries:
-        owner = ",".join(artifact.accounts)
-        if artifact.ownership == artifacts.OWNERSHIP_UNCERTAIN:
+    for item in shown:
+        if isinstance(item, localartifacts.LocalArtifact):
+            rows.append([sessions.clean_title(item.title, _TITLE_TEXT_CHARS) or "-", "local",
+                         _local_day(item.date), _local_page_location(item)])
+            continue
+        owner = ",".join(item.accounts)
+        if item.ownership == artifacts.OWNERSHIP_UNCERTAIN:
             owner += " ?"
-        rows.append([sessions.clean_title(artifact.title, _TITLE_TEXT_CHARS) or "-", owner,
-                     _local_minute(artifact.last_published), artifact.url])
+        rows.append([sessions.clean_title(item.title, _TITLE_TEXT_CHARS) or "-", owner,
+                     _local_minute(item.last_published), item.url])
     lines = _aligned(rows)
     print(lines[0])
-    for line, artifact in zip(lines[1:], entries):
+    for line, artifact in zip(lines[1:], shown):
         print(line)
+        if isinstance(artifact, localartifacts.LocalArtifact):
+            # 本地页面的路径已在 URL 列里，也没有会话可续，--path、--cmd 都不再多打一行
+            continue
         if show_path:
             # 路径来自会话内容，过 clean_title 去掉控制字符；源文件多在临时 scratchpad 里，常已被清掉
             source_path = artifact.representative.publish.path
@@ -2756,9 +2835,138 @@ def cmd_artifacts(name: Optional[str], grep: Optional[str], limit: Optional[int]
             print("  " + _artifact_resume(artifact, by_name, tilde=True))
     if any(artifact.ownership == artifacts.OWNERSHIP_UNCERTAIN for artifact in entries):
         print(_UNCERTAIN_NOTE)
-    if total > len(entries):
+    if total > len(shown):
         print("showing {} of {} artifacts; use --limit 0 for all, or --grep TEXT to narrow".format(
-            len(entries), total))
+            len(shown), total))
+    return accounts.EXIT_OK
+
+
+def _local_pages(config: Config, needle: Optional[str]) -> List["localartifacts.LocalArtifact"]:
+    """读全部登记的本地清单，按 --grep 过滤；读不了的清单、跳过的条目只警告（方案 feature-local-artifacts §3）。"""
+    pages, results = localartifacts.collect(config.local_artifact_indexes)
+    for index, result in results:
+        if result.error is not None:
+            warn("could not read local artifact index {}: {}".format(index, result.error))
+        elif result.skipped:
+            warn("skipped {} item(s) without title or entry in {}".format(result.skipped, index))
+    if needle is None:
+        return pages
+    return [page for page in pages if any(needle in text.casefold() for text in (
+        page.title, page.description, page.path, page.project, page.task, *page.tags))]
+
+
+def _local_day(moment: Optional[datetime]) -> str:
+    # 清单只记到日期，不写成 00:00，免得看起来像真有那个时刻
+    return moment.strftime("%Y-%m-%d") if moment is not None else "-"
+
+
+def _local_page_location(page: "localartifacts.LocalArtifact") -> str:
+    # 路径来自用户的清单，同样过 clean_title 去掉控制字符；页面被删了照样列出，标 (missing)。
+    # 只给人看、不拼进命令，所以主目录换成 ~ 但不加 shell 引号（Windows 路径里的反斜杠加了引号反而难读）
+    shown = sessions.clean_title(page.path, len(page.path))
+    home = os.path.expanduser("~")
+    if os.path.isabs(home) and home != os.sep and shown.startswith(home + os.sep):
+        shown = "~" + shown[len(home):]
+    return shown + ("" if os.path.isfile(page.path) else "  (missing)")
+
+
+def _local_page_json(page: "localartifacts.LocalArtifact") -> dict:
+    return {"title": sessions.clean_title(page.title, _TITLE_JSON_CHARS),
+            "description": sessions.clean_title(page.description, _TITLE_JSON_CHARS),
+            "path": page.path, "path_exists": os.path.isfile(page.path),
+            "date": page.date.strftime("%Y-%m-%d") if page.date is not None else None,
+            "tags": page.tags, "project": page.project, "task": page.task, "index": page.index}
+
+
+# ---- 本地清单的登记、撤销与查看（方案 feature-local-artifacts §5.1） ----
+
+def _check_artifacts_index_args(args: argparse.Namespace) -> None:
+    if not (args.add_index is not None or args.remove_index is not None or args.indexes):
+        return
+    if (args.name is not None or args.grep is not None or args.limit is not None or args.json or args.cmd
+            or args.path or args.no_local):
+        raise UsageError("--add-index, --remove-index and --indexes cannot be combined with other options")
+
+
+def _stored_index_path(raw: str) -> str:
+    """配置里保存的写法：绝对路径或 ~ 开头的原样保存（主目录变了也能用），相对路径换成绝对路径。"""
+    stored = raw if raw.startswith("~") or os.path.isabs(raw) else os.path.abspath(raw)
+    try:
+        return check_local_index_path(stored)
+    except ValueError as exc:
+        raise UsageError("local index {}".format(exc))
+
+
+def _index_key(path: str) -> str:
+    # 同一文件的不同写法（~ 与绝对路径、经过软链）算同一份，重复登记才认得出来
+    return os.path.normcase(os.path.realpath(os.path.expanduser(path)))
+
+
+def _registered_index(config: Config, raw: str) -> Optional[str]:
+    key = _index_key(_stored_index_path(raw))
+    return next((index for index in config.local_artifact_indexes if _index_key(index) == key), None)
+
+
+def _index_count_text(result: "localartifacts.IndexResult") -> str:
+    text = "{} page(s)".format(len(result.items))
+    if result.skipped:
+        text += ", {} item(s) skipped without title or entry".format(result.skipped)
+    return text
+
+
+def _precheck_add_index(raw: str) -> Optional[int]:
+    """加锁前的只读检查：清单读不了就拒绝；已登记时只报条数、退出码 0。返回 None 表示要写配置。
+
+    每次出完交互页都会自动运行一次登记，所以重复登记必须是不报错、不写文件的空操作。
+    """
+    stored = _stored_index_path(raw)
+    result = localartifacts.read_index(stored)
+    if result.error is not None:
+        error("cannot register local index {}: {}".format(stored, result.error), phase="artifacts")
+        return accounts.EXIT_ERROR
+    config, _ = load_config()
+    existing = _registered_index(config, stored)
+    if existing is None:
+        return None
+    info("local index {} is already registered ({})".format(existing, _index_count_text(result)))
+    return accounts.EXIT_OK
+
+
+def _change_local_indexes(new: Config, args: argparse.Namespace) -> Optional[int]:
+    """在写锁内修改配置里的清单列表；无需写入时返回退出码，返回 None 表示继续收敛写入。"""
+    if args.add_index is not None:
+        stored = _stored_index_path(args.add_index)
+        # 加锁前检查过，但锁外另一条命令可能刚登记了同一份
+        existing = _registered_index(new, stored)
+        if existing is not None:
+            info("local index {} is already registered ({})".format(
+                existing, _index_count_text(localartifacts.read_index(existing))))
+            return accounts.EXIT_OK
+        new.local_artifact_indexes.append(stored)
+        return None
+    existing = _registered_index(new, args.remove_index)
+    if existing is None:
+        info("local index {} is not registered".format(args.remove_index))
+        return accounts.EXIT_OK
+    new.local_artifact_indexes.remove(existing)
+    return None
+
+
+def cmd_artifacts_indexes() -> int:
+    config, _ = load_config()
+    if not config.local_artifact_indexes:
+        print("no local indexes registered; add one with `multi-claude artifacts --add-index FILE`")
+        return accounts.EXIT_OK
+    rows = [["INDEX", "PAGES", "STATUS"]]
+    for index in config.local_artifact_indexes:
+        result = localartifacts.read_index(index)
+        if result.error is not None:
+            rows.append([index, "-", "unreadable: " + result.error])
+        else:
+            rows.append([index, str(len(result.items)),
+                         "ok" if not result.skipped else "{} item(s) skipped".format(result.skipped)])
+    for line in _aligned(rows):
+        print(line)
     return accounts.EXIT_OK
 
 
