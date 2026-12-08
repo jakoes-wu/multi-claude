@@ -2735,7 +2735,8 @@ def cmd_artifacts(name: Optional[str], grep: Optional[str], limit: Optional[int]
     """只读列出本机各账号会话里发布过的 artifact，最近发布的在前（方案 feature-artifact-list）。
 
     归属判定要看到所有副本，所以无论 NAME 是什么都扫全部账号目录，最后才按 NAME 过滤。
-    会打印 artifact 标题、说明和源文件路径（来自会话内容），不保存、不联网、不读凭据。
+    会打印 artifact 标题、说明和源文件路径（来自会话内容），不联网、不读凭据；扫描结果缓存在工具状态目录
+    （artifacts-cache.json，0600），第二次起只读会话文件新增的部分（方案 feature-artifacts-cache）。
     show_cmd、show_path 只影响文本输出；JSON 始终带 resume、path、path_exists。
 
     另把登记过的本地清单里的页面（账号列写 local）按时间混排进同一张表（方案 feature-local-artifacts）。
