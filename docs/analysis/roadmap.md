@@ -36,6 +36,7 @@
 | 安装后自动装补全 | `completion --install/--uninstall` 在 shell 配置文件里加带标记的块，每次开终端现场生成补全，升级后自动跟上；`install.sh` 默认执行（`--no-completion` 关闭），卸载时删除 | `feature-auto-completion.md` | v0.19.0（PR #65） |
 | 列出本机交互页 | `artifacts --add-index/--remove-index/--indexes` 登记本地清单，本机页面与已发布 artifact 同表按时间列出（`--no-local` 隐藏，JSON 加 `local`/`local_total`）；`apply -f` 保留本机登记 | `feature-local-artifacts.md` | v0.20.0（PR #68） |
 | artifacts 扫描缓存 | `artifacts` 在状态目录存扫描缓存（0600），第二次起每个会话文件只读新增部分；文件被替换、截短或改写时整份重读 | `feature-artifacts-cache.md` | v0.21.0（PR #70） |
+| list 显示登录到期日 | `list` 加 `LOGIN ENDS` 列与 `--json` 的 `login_ends`，取登录信息里的 `refreshTokenExpiresAt`（与 `claude auth status` 的 `loginExpiresAt` 相同），不多联网；剩 10 天内或已到期时 stderr 提醒重新登录；续期后重读以显示新日期 | `feature-login-expiry.md` | v0.22.0（PR #72） |
 | 补全与 JSON | `completion bash/zsh/fish`；`list --json`、`list --names` | 同上 | v0.2.0（PR #4） |
 | 清除鉴权覆盖变量 | 启动命令默认 `unset` 四个鉴权变量 | 同上 | v0.2.0（PR #4） |
 

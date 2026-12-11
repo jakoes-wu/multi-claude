@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-11
+
 ### Added
 
 - `multi-claude list` shows when each account's login ends, in a `LOGIN ENDS` column and as `login_ends` in
@@ -475,7 +477,8 @@ First release (macOS and Linux).
   program (`.../@anthropic-ai/claude-code/bin/claude.exe`) and the Linux
   systemd user service of the background supervisor.
 
-[Unreleased]: https://github.com/jakoes-wu/multi-claude/compare/v0.21.0...HEAD
+[Unreleased]: https://github.com/jakoes-wu/multi-claude/compare/v0.22.0...HEAD
+[0.22.0]: https://github.com/jakoes-wu/multi-claude/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/jakoes-wu/multi-claude/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/jakoes-wu/multi-claude/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/jakoes-wu/multi-claude/compare/v0.18.0...v0.19.0
