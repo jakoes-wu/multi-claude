@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `multi-claude list` shows when each account's login ends, in a `LOGIN ENDS` column and as `login_ends` in
+  `--json`. The date comes from the login that `list` already reads for the plan lookup (the same value as
+  `loginExpiresAt` in `claude auth status --json`), so nothing extra is sent. Within ten days of the end, or
+  once it has passed, `list` reminds you on stderr to run `multi-claude login NAME`. The column is left out with
+  `--offline` and when no account has a date.
+
 ## [0.21.0] - 2026-12-07
 
 ### Changed

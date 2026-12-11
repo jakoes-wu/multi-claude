@@ -369,10 +369,10 @@ work:
 #### 套餐与付款渠道
 
 ```text
-NAME   LOGIN     PLAN      BILLING      PROXY                  SHARED  5H         7D       LAST USED  STATUS
-work   keychain  max (5x)  stripe       http://127.0.0.1:7890  no      23% 14:00  41% Fri  5m ago     ok
-home   keychain  pro       apple        inherit                no      -          -        2d ago     ok
-old    keychain  token expired  -       inherit                no      -          -        9d ago     ok
+NAME  LOGIN     PLAN           BILLING  LOGIN ENDS     PROXY                  SHARED  5H         7D       LAST USED  STATUS
+work  keychain  max (5x)       stripe   11-24 (25d)    http://127.0.0.1:7890  no      23% 14:00  41% Fri  5m ago     ok
+home  keychain  pro            apple    11-04 (5d!)    inherit                no      -          -        2d ago     ok
+old   keychain  token expired  -        10-20 (ended)  inherit                no      -          -        9d ago     ok
 ```
 
 `PLAN` 和 `BILLING` 不是缓存：每次运行 `list` 都用账号自己的访问令牌向 Anthropic 查询（`GET https://api.anthropic.com/api/oauth/profile`，与 Claude Code 自己发的请求相同）。`PLAN` 是订阅的套餐：`pro`、`max (5x)`、`max (20x)`、`team`、`enterprise`。`BILLING` 是付款渠道：`stripe`（claude.ai 官网）、`apple`（App Store）、`google-play`、`aws-marketplace` 等。
@@ -382,7 +382,16 @@ old    keychain  token expired  -       inherit                no      -        
 - `token expired` 表示访问令牌已过期且没能续期，订阅本身不受影响。原因打印在 stderr（如 `token refresh failed for work: lock_busy`）。启动一次 `claude-名称`，再运行 `list` 即可；原因是 `refresh_rejected` 或 `no_refresh_token` 时，需要用 `multi-claude login 名称` 重新登录。`list --no-refresh` 不续期，也不写登录信息。
 - `-` 表示该账号没有 OAuth 登录，`rejected` 表示服务端拒绝了这个令牌。
 - `error` 的原因打印在 stderr，例如 `plan lookup failed for work: timeout (via 127.0.0.1:7890, 10.01s)`。`tls_failed` 通常是运行 multi-claude 的 Python 没有根证书（python.org 的安装包带有 `Install Certificates.command`）。
-- `list --offline` 跳过查询：不读令牌、不发请求，表格里没有这两列。`list --json` 在每个账号的 `plan` 对象里给出同样的数据（`refresh` 字段说明是否续期过），脚本应读它而不是解析表格。查询通常多花一秒左右，最多 15 秒；已经开始的续期会先等它完成（第一次 Ctrl-C 只打印提示），以免新的登录信息丢失。
+- `list --offline` 跳过查询：不读令牌、不发请求，表格里没有这两列，也没有 `LOGIN ENDS`。`list --json` 在每个账号的 `plan` 对象里给出同样的数据（`refresh` 字段说明是否续期过），脚本应读它而不是解析表格。查询通常多花一秒左右，最多 15 秒；已经开始的续期会先等它完成（第一次 Ctrl-C 只打印提示），以免新的登录信息丢失。
+
+#### 登录到期日
+
+Claude Code 的登录有固定期限，到期后这个账号要重新登录才能用；访问令牌按时续期并不会让它顺延。`list` 查套餐时本来就要读一次登录信息，`LOGIN ENDS` 列直接取其中的到期时刻（与 Claude Code 2.1.318 起 `claude auth status --json` 给出的 `loginExpiresAt` 相同），不多发请求，也不另外读登录信息（本次刚续期的账号除外，要读续期后的新值）。
+
+- `11-24 (25d)` 表示还有 25 天，`11-04 (5d!)` 表示 10 天以内，`10-30 (today!)` 表示今天晚些时候到期，`10-20 (ended)` 表示已经到期。不在今年的日期写全。天数按本机时区计算，“已到期”按到期时刻判断。
+- 10 天以内或已到期时，`list` 在 stderr 提醒，如 `login of home ends on 2026-11-04 (5 days left); run multi-claude login home to sign in again`。用 `multi-claude login 名称` 重新登录即可。续期已被拒的账号只出现原有的 `token refresh failed … run multi-claude login` 提示，不重复。
+- 取不到到期日（没登录、只用 API key、登录信息里没有这一项）时显示 `-`；所有账号都取不到时不加这一列。`list --offline` 不读登录信息，没有这一列。
+- `list --json` 中每个账号带 `"login_ends": {"at": "2026-11-04T09:30:00Z", "days_left": 5, "ended": false}`（`at` 为 UTC；`days_left` 按本机日期，过了日期为负数），取不到为 `null`；`--offline` 时没有这个键。
 
 #### 续费日
 
@@ -645,7 +654,7 @@ multi-claude remove main         # 注销账号
 | `multi-claude args (名称 \| --defaults) -- [参数 ...]` | 整体替换固定参数；`--` 后面为空表示清空 |
 | `multi-claude remove 名称` | 注销账号并删除其启动命令。**账号目录和登录都会保留** |
 | `multi-claude apply [-f 文件]` | 按配置（或 `文件`）收敛全部账号 |
-| `multi-claude list [--verbose \| --json \| --names] [--no-refresh] [--offline]` | 列出账号、启动命令、登录状态，以及向 Anthropic 查询到的套餐与付款渠道；`--json` 额外包含用量，供脚本使用；`--names` 只输出名称；`--no-refresh` 不续期过期的访问令牌（不写登录信息）；`--offline` 跳过套餐查询（不读令牌、不联网）；填过续费日时多一列 `RENEWS`（`--json` 中为 `renews` 键） |
+| `multi-claude list [--verbose \| --json \| --names] [--no-refresh] [--offline]` | 列出账号、启动命令、登录状态，以及向 Anthropic 查询到的套餐与付款渠道；`--json` 额外包含用量，供脚本使用；`--names` 只输出名称；`--no-refresh` 不续期过期的访问令牌（不写登录信息）；`--offline` 跳过套餐查询（不读令牌、不联网）；填过续费日时多一列 `RENEWS`（`--json` 中为 `renews` 键）；查套餐时还显示登录到期日 `LOGIN ENDS`（`--json` 中为 `login_ends` 键） |
 | `multi-claude usage [名称] [--json]` | 显示各账号最近一次已知的 5 小时 / 7 天用量 |
 | `multi-claude usage --history [名称] [--days N] [--by day\|model] [--json]` | 按天或按模型统计本机会话记录里的 token 用量（默认 7 天） |
 | `multi-claude doctor [--json] [--verbose] [--network]` | 检查配置、启动命令、账号目录、共享软链、登录与环境变量；`--network` 另查每个账号到 Anthropic 的连接 |

@@ -146,6 +146,10 @@ class OAuthToken(NamedTuple):
     access_token: str
     # 过期时刻，毫秒时间戳（Claude Code 写入的 claudeAiOauth.expiresAt）；凭据里没有该字段时为 None
     expires_at_ms: Optional[int]
+    # 登录本身的到期时刻，毫秒时间戳（claudeAiOauth.refreshTokenExpiresAt）。到期后续期会被拒，只能重新登录；
+    # 不随访问令牌续期顺延。与 claude auth status --json 的 loginExpiresAt 相同（2.1.341 实测）。
+    # 没有该字段或值不是数字时为 None；可能 <= 0 或大到无法换成日期，由显示侧判断（方案 feature-login-expiry §5.1）
+    login_expires_at_ms: Optional[int] = None
 
 
 def read_oauth_token(identity: str, account_dir: str) -> OAuthToken:
@@ -221,14 +225,19 @@ def token_of(document: dict) -> Optional[OAuthToken]:
     access_token = oauth.get("accessToken") if isinstance(oauth, dict) else None
     if not is_token(access_token):
         return None
-    expires_at = oauth.get("expiresAt")
+    return OAuthToken(TOKEN_OK, access_token, _ms_or_none(oauth.get("expiresAt")),
+                      _ms_or_none(oauth.get("refreshTokenExpiresAt")))
+
+
+def _ms_or_none(value: object) -> Optional[int]:
+    """凭据里的毫秒时间戳取整；不是数字时返回 None。不检查取值范围。"""
     # bool 是 int 的子类，要先排除
-    # JSON 里的 1e999 会解析成 inf，取整会抛异常：非有限值同样当作“没有过期时刻”
+    # JSON 里的 1e999 会解析成 inf，取整会抛异常：非有限值同样当作“没有这个时刻”
     # （只对浮点数判断：超出浮点范围的整数交给 isfinite 会抛 OverflowError，而整数本身总是有限的）
-    if isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)) \
-            or (isinstance(expires_at, float) and not math.isfinite(expires_at)):
-        expires_at = None
-    return OAuthToken(TOKEN_OK, access_token, None if expires_at is None else int(expires_at))
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or (isinstance(value, float) and not math.isfinite(value)):
+        return None
+    return int(value)
 
 
 class Credentials(NamedTuple):

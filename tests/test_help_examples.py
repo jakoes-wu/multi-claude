@@ -156,7 +156,8 @@ class HelpExamplesTest(unittest.TestCase):
         expected = {
             "add": "\n".join(cli._examples_lines(cli._ADD_EXAMPLES)),
             "set": "\n".join(cli._examples_lines(cli._SET_EXAMPLES)),
-            "list": "\n".join(cli._examples_lines(cli._LIST_EXAMPLES) + [""] + cli._RENEWS_LEGEND),
+            "list": "\n".join(cli._examples_lines(cli._LIST_EXAMPLES) + [""] + cli._RENEWS_LEGEND
+                               + [""] + cli._LOGIN_ENDS_LEGEND),
         }
         for name, epilog in expected.items():
             with self.subTest(command=name):

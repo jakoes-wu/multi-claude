@@ -7,6 +7,7 @@ CLI 在测试模式下只认 MULTI_CLAUDE_TEST_PROFILE_URL，没有设置时拒�
 """
 
 import base64
+import io
 import json
 import os
 import re
@@ -15,6 +16,7 @@ import sys
 import threading
 import time
 import types
+from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import ThreadingMixIn
 from unittest import mock
@@ -480,3 +482,180 @@ class KeychainTokenTest(CliTestCase):
         for bad in ("", "has space", "line\nbreak", "tok\n", 12345, None):
             self.write(self.secret, json.dumps({"claudeAiOauth": {"accessToken": bad}}))
             self.assertEqual(self.read(0).state, identity.TOKEN_NONE, repr(bad))
+
+
+DAY_MS = 86400 * 1000
+
+
+def local_days_until(ms: int) -> int:
+    """与实现同一口径（本机日期相减）算出的剩余天数；断言用它，跨夏令时、临近午夜运行也稳定。"""
+    end_day = datetime.fromtimestamp(ms / 1000, timezone.utc).astimezone().date()
+    return (end_day - datetime.now().astimezone().date()).days
+
+
+class LoginEndsTest(PlanTestCase):
+    """list 的 LOGIN ENDS 列、--json 的 login_ends 与 stderr 提醒（方案 feature-login-expiry §8）。"""
+
+    def login(self, name: str, login_ms) -> None:
+        """写一份访问令牌有效、带登录到期时刻的凭据；login_ms 为 None 时不写这个字段。"""
+        oauth = {"accessToken": TOKEN, "refreshToken": "refresh-SECRET",
+                 "expiresAt": int((time.time() + 3600) * 1000)}
+        if login_ms is not None:
+            oauth["refreshTokenExpiresAt"] = login_ms
+        self.credentials(name, raw=json.dumps({"claudeAiOauth": oauth}))
+
+    def cell(self, out: str, name: str) -> str:
+        """简表里该账号的 LOGIN ENDS 一格（紧跟 PLAN、BILLING 之后）。"""
+        for line in out.splitlines():
+            if line.startswith(name + " "):
+                return re.split(r"\s{2,}", line.strip())[4]
+        self.fail("no row for {} in:\n{}".format(name, out))
+
+    def test_r1_column_brief_verbose_and_no_warning(self):
+        self.ok("add", "work")
+        end_ms = int(time.time() * 1000) + 25 * DAY_MS
+        self.login("work", end_ms)
+        days = local_days_until(end_ms)
+        result = self.ok("list", env=self.live)
+        self.assertRegex(result.out.splitlines()[0], r"^NAME\s+LOGIN\s+PLAN\s+BILLING\s+LOGIN ENDS\s+PROXY\s")
+        self.assertRegex(self.cell(result.out, "work"), r"^(\d\d-\d\d|\d{4}-\d\d-\d\d) \(%dd\)$" % days)
+        self.assertNotIn("login of work", result.err)
+        verbose = self.ok("list", "--verbose", env=self.live).out
+        self.assertRegex(verbose, r"LOGIN\s+PLAN\s+BILLING\s+LOGIN ENDS\s+LINK")
+        self.assertIn("({}d)".format(days), verbose)
+        self.assert_no_secret(result)
+
+    def test_r1b_no_account_has_the_field(self):
+        self.ok("add", "work")
+        self.login("work", None)
+        result = self.ok("list", env=self.live)
+        self.assertRegex(result.out.splitlines()[0],
+                         r"^NAME\s+LOGIN\s+PLAN\s+BILLING\s+PROXY\s+SHARED\s+5H\s+7D\s+LAST USED\s+STATUS$")
+        self.assertNotIn("LOGIN ENDS", self.ok("list", "--verbose", env=self.live).out)
+        data = json.loads(self.ok("list", "--json", env=self.live).out)
+        self.assertIsNone(data["accounts"][0]["login_ends"])
+
+    def test_r1b_other_accounts_show_dash(self):
+        self.ok("add", "work")
+        self.ok("add", "home")
+        self.login("work", int(time.time() * 1000) + 25 * DAY_MS)
+        self.login("home", None)
+        result = self.ok("list", env=self.live)
+        self.assertEqual(self.cell(result.out, "home"), "-")
+
+    def test_r2_soon_and_ended_warn_on_stderr(self):
+        self.ok("add", "soon")
+        self.ok("add", "gone")
+        now_ms = int(time.time() * 1000)
+        self.login("soon", now_ms + 5 * DAY_MS)
+        self.login("gone", now_ms - 3 * DAY_MS)
+        soon_days, gone_days = local_days_until(now_ms + 5 * DAY_MS), local_days_until(now_ms - 3 * DAY_MS)
+        result = self.ok("list", env=self.live)
+        self.assertTrue(self.cell(result.out, "soon").endswith("({}d!)".format(soon_days)))
+        self.assertRegex(self.cell(result.out, "gone"), r"\(ended\)$")
+        self.assertRegex(result.err, (r"\[multi-claude\] login of soon ends on \d{4}-\d\d-\d\d \(%d days left\); "
+                                      r"run multi-claude login soon to sign in again") % soon_days)
+        self.assertIn("[multi-claude] login of gone has ended; run multi-claude login gone", result.err)
+        # 提醒走 stderr，--json 的 stdout 仍是合法 JSON
+        json_run = self.ok("list", "--json", env=self.live)
+        data = {entry["name"]: entry["login_ends"] for entry in json.loads(json_run.out)["accounts"]}
+        self.assertEqual((data["soon"]["days_left"], data["soon"]["ended"]), (soon_days, False))
+        self.assertEqual((data["gone"]["days_left"], data["gone"]["ended"]), (gone_days, True))
+        self.assertRegex(data["soon"]["at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertIn("login of gone has ended", json_run.err)
+
+    def test_r3_bad_values_show_nothing(self):
+        bad = ["true", '"2026-12-15"', "1e999", "1" + "0" * 400, "-5", "0", "[1]"]
+        for index, value in enumerate(bad):
+            name = "a{}".format(index)
+            self.ok("add", name)
+            self.credentials(name, raw='{"claudeAiOauth": {"accessToken": "%s", "expiresAt": %d, '
+                                       '"refreshTokenExpiresAt": %s}}' % (TOKEN, int((time.time() + 3600) * 1000),
+                                                                           value))
+        result = self.ok("list", env=self.live)
+        self.assertNotIn("LOGIN ENDS", result.out.splitlines()[0])
+        self.assertNotIn("login of", result.err)
+        for index in range(len(bad)):
+            self.assertEqual(self.row(result.out, "a{}".format(index))[2:], ["max (5x)", "apple"])
+        data = json.loads(self.ok("list", "--json", env=self.live).out)
+        self.assertEqual([entry["login_ends"] for entry in data["accounts"]], [None] * len(bad))
+
+    def test_r5_offline_has_no_column_and_no_key(self):
+        self.ok("add", "work")
+        self.login("work", int(time.time() * 1000) + 2 * DAY_MS)
+        result = self.ok("list", "--offline", env=self.live)
+        self.assertNotIn("LOGIN ENDS", result.out)
+        self.assertNotIn("login of", result.err)
+        data = json.loads(self.ok("list", "--json", "--offline", env=self.live).out)
+        self.assertNotIn("login_ends", data["accounts"][0])
+        self.assertEqual(self.server.requests, [])
+
+
+class LoginEndsCellTest(CliTestCase):
+    """格子与提醒按时刻判“已到期”、按本机日期算天数（方案 §5.1；用固定时刻，不受运行时间影响）。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        from multi_claude import cli
+        self.cli = cli
+        self.now = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+        self.today = date(2026, 12, 10)
+
+    def end(self, at: datetime, day: date):
+        return self.cli._LoginEnd(at, day)
+
+    def test_cells(self):
+        cell = self.cli._login_ends_cell
+        cases = [
+            (self.end(self.now + timedelta(hours=2), self.today), "12-10 (today!)"),
+            (self.end(self.now - timedelta(hours=2), self.today), "12-10 (ended)"),
+            (self.end(self.now - timedelta(days=3), date(2026, 12, 7)), "12-07 (ended)"),
+            (self.end(self.now + timedelta(days=1), date(2026, 12, 11)), "12-11 (1d!)"),
+            (self.end(self.now + timedelta(days=10), date(2026, 12, 20)), "12-20 (10d!)"),
+            (self.end(self.now + timedelta(days=11), date(2026, 12, 21)), "12-21 (11d)"),
+            (self.end(self.now + timedelta(days=29), date(2027, 1, 8)), "2027-01-08 (29d)"),
+            (None, "-"),
+        ]
+        for end, expected in cases:
+            with self.subTest(expected=expected):
+                self.assertEqual(cell(end, self.now, self.today), expected)
+
+    def test_login_end_rejects_bad_values(self):
+        for value in (None, 0, -5, 10 ** 400, 2 ** 62):
+            with self.subTest(value=value):
+                self.assertIsNone(self.cli._login_end(value))
+        self.assertIsNotNone(self.cli._login_end(1796000000000))
+
+    def report(self, results: dict) -> str:
+        buffer = io.StringIO()
+        with mock.patch.object(sys, "stderr", buffer):
+            self.cli._report_login_ends(results, self.now, self.today)
+        return buffer.getvalue()
+
+    def test_report(self):
+        def ms(moment: datetime) -> int:
+            return int(moment.timestamp() * 1000)
+
+        local_today = self.now.astimezone().date()
+        later_today = ms(self.now + timedelta(minutes=1))
+        results = {
+            "far": plan.PlanResult(plan.STATUS_OK, login_expires_at_ms=ms(self.now + timedelta(days=30))),
+            "gone": plan.PlanResult(plan.STATUS_OK, login_expires_at_ms=ms(self.now - timedelta(hours=1))),
+            "rejected": plan.PlanResult(plan.STATUS_EXPIRED, refresh="refresh_rejected",
+                                        login_expires_at_ms=ms(self.now - timedelta(days=2))),
+            "none": plan.PlanResult(plan.STATUS_NO_LOGIN),
+        }
+        text = self.report(results)
+        self.assertIn("login of gone has ended; run multi-claude login gone", text)
+        self.assertNotIn("far", text)
+        # 续期已被拒的账号由原有提示负责，不重复
+        self.assertNotIn("rejected", text)
+        self.assertNotIn("none", text)
+        self.assertEqual(self.report(None), "")
+        # 今天稍后到期：按本机日期算 0 天时写 ends today（本机时区让它跨日时跳过该断言）
+        if (self.now + timedelta(minutes=1)).astimezone().date() == local_today:
+            buffer = io.StringIO()
+            with mock.patch.object(sys, "stderr", buffer):
+                self.cli._report_login_ends({"t": plan.PlanResult(plan.STATUS_OK, login_expires_at_ms=later_today)},
+                                            self.now, local_today)
+            self.assertIn("login of t ends today; run multi-claude login t to sign in again", buffer.getvalue())

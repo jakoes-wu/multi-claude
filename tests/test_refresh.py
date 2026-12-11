@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler
 from unittest import mock
 
 from helpers import SRC, CliTestCase
-from test_plan import TOKEN, PlanTestCase, _ThreadingServer
+from test_plan import TOKEN, PlanTestCase, _ThreadingServer, local_days_until
 
 sys.path.insert(0, SRC)
 
@@ -154,6 +154,33 @@ class RenewTest(RefreshTestCase):
         self.ok("list", env=self.live)
         self.assertEqual(len(self.tokens.bodies), 1)
 
+    def test_f1b_login_ends_shows_the_renewed_date(self):
+        # 旧凭据的登录到期时刻是 1（早已过去）；续期返回 refresh_token_expires_in=864000（10 天），
+        # list 应显示续期后写回的新日期，而不是按旧值报“已到期”（方案 feature-login-expiry R6）
+        self.expired_credentials()
+        # 天数按本机日期现算（与实现同口径），临近午夜且十天内有夏令时切换时也不误报
+        days = local_days_until(int(time.time() * 1000) + 864000 * 1000)
+        result = self.ok("list", env=self.live)
+        self.assertIn("({}d!)".format(days) if days <= 10 else "({}d)".format(days), result.out)
+        self.assertNotIn("has ended", result.err)
+        if days <= 10:
+            self.assertRegex(result.err, r"login of work ends on \d{4}-\d\d-\d\d \(%d days left\)" % days)
+
+    def test_f1c_reread_failure_after_renewal_shows_no_date(self):
+        # 续期成功后重读登录信息失败：不退回续期前的旧到期日（可能已过去），返回 None，列里显示 -
+        from multi_claude import plan
+        token = identity.OAuthToken(identity.TOKEN_OK, "old", 1, 1)
+        result = types.SimpleNamespace(refresh=refresh.REFRESHED)
+        unreadable = identity.OAuthToken(identity.TOKEN_UNREADABLE, "", None, None)
+        with mock.patch.object(plan.identity, "read_oauth_token", return_value=unreadable) as reread:
+            self.assertIsNone(plan._login_expiry(types.SimpleNamespace(identity="x"), "/nonexistent", token, result))
+        reread.assert_called_once()
+        # 没有续期时不重读，沿用开头读到的值
+        with mock.patch.object(plan.identity, "read_oauth_token") as reread:
+            self.assertEqual(plan._login_expiry(types.SimpleNamespace(identity="x"), "/nonexistent", token,
+                                                types.SimpleNamespace(refresh=None)), 1)
+        reread.assert_not_called()
+
     def test_f2_response_without_refresh_token_or_scope(self):
         self.expired_credentials(clientId="custom-client")
         self.tokens.reply = {"access_token": NEW_ACCESS, "expires_in": 600}
@@ -185,6 +212,8 @@ class RenewTest(RefreshTestCase):
         result = self.ok("list", env=self.live)
         self.assertEqual(self.row(result.out, "work")[2:], ["token expired", "-"])
         self.assertIn("token refresh failed for work: refresh_rejected; run multi-claude login work", result.err)
+        # 凭据里的登录到期时刻早已过去，但续期被拒已经提示过重新登录，不再重复（方案 feature-login-expiry R7）
+        self.assertNotIn("has ended", result.err)
         # 不清空、不改动凭据（Claude Code 自己会清空，这里留给它或用户处理）
         self.assertEqual(self.raw(), before)
         self.assertEqual(self.server.requests, [])

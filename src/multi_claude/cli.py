@@ -158,7 +158,7 @@ _LIST_EXAMPLES = [
     ("multi-claude list --offline", "no token read, no network (RENEWS still shown)"),
     ("multi-claude list --no-refresh", "never renew an expired access token"),
     ("multi-claude list --verbose", "every field and the global settings"),
-    ("multi-claude list --json", 'for scripts; each account has "renews": {"date", "days_left"} or null'),
+    ("multi-claude list --json", 'for scripts; each account has "renews" and "login_ends", or null'),
     ("multi-claude list --names", "account names only"),
 ]
 
@@ -166,6 +166,12 @@ _RENEWS_LEGEND = [
     "RENEWS: the date you recorded with `multi-claude set NAME --renews YYYY-MM-DD`;",
     "(25d) days left, (3d!) three days or less, (today!) renews today,",
     "(6d ago) passed: update it after the store renews.",
+]
+
+_LOGIN_ENDS_LEGEND = [
+    "LOGIN ENDS: when the login saved for the account stops working;",
+    "(29d) days left, (5d!) ten days or less, (today!) ends today,",
+    "(ended) sign in again with multi-claude login NAME.",
 ]
 
 # 其余子命令帮助末尾的示例（方案 feature-help-examples §5.1.2）：合起来覆盖每个选项与固定取值，照抄即可运行；
@@ -416,7 +422,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_list = sub.add_parser("list", description="show accounts and their status; looks up each account's plan\n"
                             "and billing channel from Anthropic unless --offline is given",
-                            epilog="\n".join(_examples_lines(_LIST_EXAMPLES) + [""] + _RENEWS_LEGEND),
+                            epilog="\n".join(_examples_lines(_LIST_EXAMPLES) + [""] + _RENEWS_LEGEND
+                                             + [""] + _LOGIN_ENDS_LEGEND),
                             formatter_class=argparse.RawDescriptionHelpFormatter)
     list_mode = p_list.add_mutually_exclusive_group()
     list_mode.add_argument("--verbose", action="store_true",
@@ -2102,11 +2109,13 @@ def cmd_list(verbose: bool = False, as_json: bool = False, names_only: bool = Fa
     plans = None if offline or not exists else plan.query_all(config, os.environ, datetime.now(timezone.utc),
                                                              allow_refresh=refresh_tokens)
     if as_json:
-        # 只取一次今天：JSON 里的 days_left 与 stderr 的过期提示在跨午夜时也一致。
+        # 只取一次今天与现在：JSON 里的 days_left、ended 与 stderr 的提示在跨午夜、跨到期时刻时也一致。
         today = _local_today()
-        _print_json(_list_data(config, exists, plans, today))
+        now = datetime.now(timezone.utc)
+        _print_json(_list_data(config, exists, plans, today, now))
         if exists:
             _report_plan_problems(plans)
+            _report_login_ends(plans, now, today)
             _report_renewals(config, today)
             accounts.warn_launch_settings(config, None, note_invalid=True)
         return accounts.EXIT_OK
@@ -2125,9 +2134,11 @@ def cmd_list(verbose: bool = False, as_json: bool = False, names_only: bool = Fa
     if "CLAUDE_CODE_CUSTOM_OAUTH_URL" in os.environ:
         warn("CLAUDE_CODE_CUSTOM_OAUTH_URL is set; LOGIN assumes the production service and may be wrong")
     today = _local_today()
+    now = datetime.now(timezone.utc)
     renews_shown = _has_renewals(config)
+    login_ends_shown = _has_login_ends(plans)
     rows = [("NAME", "IDENTITY", "DIR", "PROXY", "SHARED", "LAUNCHER", "LOGIN") + _plan_header(plans)
-            + _renews_header(renews_shown) + ("LINK",)]
+            + _login_ends_header(login_ends_shown) + _renews_header(renews_shown) + ("LINK",)]
     details = []
     default_account = None
     for entry in _account_entries(config):
@@ -2136,6 +2147,7 @@ def cmd_list(verbose: bool = False, as_json: bool = False, names_only: bool = Fa
         rows.append((entry["name"], entry["identity"], "ok" if entry["dir_exists"] else "missing-dir",
                      entry["proxy"], _shared_cell(entry), entry["launcher"], entry["login"])
                     + _plan_cells(plans, entry["name"])
+                    + _login_ends_cells(login_ends_shown, plans, entry["name"], now, today)
                     + _renews_cells(renews_shown, config.find(entry["name"]).renews, today)
                     + (entry["link"] or "-",))
         if verbose:
@@ -2149,6 +2161,7 @@ def cmd_list(verbose: bool = False, as_json: bool = False, names_only: bool = Fa
     for line in details:
         print(line)
     _report_plan_problems(plans)
+    _report_login_ends(plans, now, today)
     _report_renewals(config, today)
     accounts.warn_launch_settings(config, None, note_invalid=True)
     return accounts.EXIT_OK
@@ -2166,6 +2179,98 @@ def _plan_cells(plans: Optional[dict], name: str) -> tuple:
     if plans is None:
         return ()
     return (plan.plan_cell(plans[name]), plan.billing_cell(plans[name]))
+
+
+# 登录到期前多少天开始提醒；与 Claude Code 自己在 claude -p 里提前提醒的天数相同（CHANGELOG 2.1.318）
+_LOGIN_ENDS_WARN_DAYS = 10
+
+
+class _LoginEnd(NamedTuple):
+    # 到期时刻（UTC）：判断“已到期”按时刻，到期当天早些时候过了点就已经用不了
+    at: datetime
+    # 到期时刻在本机时区的日期：剩余天数与显示都按它，与 RENEWS 一致
+    day: date
+
+
+def _login_end(ms: Optional[int]) -> Optional[_LoginEnd]:
+    """把登录信息里的到期毫秒数换成时刻与本机日期；没有值或值不合法时返回 None。
+
+    <= 0 当作没有值：负数在 macOS / Linux 上不会抛异常，而是换成 1969 年，会被误报为已到期。
+    过大的值在换算或换时区时抛异常；这段在主线程画表格时执行，不能让一个坏字段使 list 整体失败。
+    """
+    if ms is None or ms <= 0:
+        return None
+    try:
+        moment = datetime.fromtimestamp(ms / 1000, timezone.utc)
+        return _LoginEnd(moment, moment.astimezone().date())
+    except (OverflowError, ValueError, OSError):
+        return None
+
+
+def _login_end_of(plans: Optional[dict], name: str) -> Optional[_LoginEnd]:
+    # query_all 对每个账号都给结果；超时的账号是不带到期日的占位结果，显示为没有值
+    result = plans.get(name) if plans is not None else None
+    return None if result is None else _login_end(result.login_expires_at_ms)
+
+
+def _has_login_ends(plans: Optional[dict]) -> bool:
+    """--offline 或没有任何账号取到到期日时不加 LOGIN ENDS 列，表格与改动前完全相同。"""
+    return plans is not None and any(_login_end_of(plans, name) is not None for name in plans)
+
+
+def _login_ends_header(shown: bool) -> tuple:
+    return ("LOGIN ENDS",) if shown else ()
+
+
+def _login_ends_cells(shown: bool, plans: Optional[dict], name: str, now: datetime, today: date) -> tuple:
+    return (_login_ends_cell(_login_end_of(plans, name), now, today),) if shown else ()
+
+
+def _login_ends_cell(end: Optional[_LoginEnd], now: datetime, today: date) -> str:
+    """LOGIN ENDS 列的一格：同年只写月-日；已过到期时刻写 ended，10 天以内加 !。"""
+    if end is None:
+        return "-"
+    shown = end.day.strftime("%m-%d") if end.day.year == today.year else end.day.isoformat()
+    if end.at <= now:
+        return "{} (ended)".format(shown)
+    days = (end.day - today).days
+    if days <= 0:
+        return "{} (today!)".format(shown)
+    if days <= _LOGIN_ENDS_WARN_DAYS:
+        return "{} ({}d!)".format(shown, days)
+    return "{} ({}d)".format(shown, days)
+
+
+def _login_ends_dict(plans: Optional[dict], name: str, now: datetime, today: date) -> Optional[dict]:
+    """--json 的 login_ends 键：取不到为 None；days_left 按本机日期、过了日期为负数，ended 按时刻。"""
+    end = _login_end_of(plans, name)
+    if end is None:
+        return None
+    return {"at": _iso(end.at), "days_left": (end.day - today).days, "ended": end.at <= now}
+
+
+def _report_login_ends(plans: Optional[dict], now: datetime, today: date) -> None:
+    """登录快到期或已到期的账号打一行到 stderr（不混进 --json），提示重新登录。
+
+    续期已被拒（NEEDS_LOGIN）的账号，_report_plan_problems 已经提示过 multi-claude login，这里不再重复。"""
+    if plans is None:
+        return
+    for name, result in plans.items():
+        if result.refresh in refresh.NEEDS_LOGIN:
+            continue
+        end = _login_end(result.login_expires_at_ms)
+        if end is None:
+            continue
+        if end.at <= now:
+            message = "login of {0} has ended; run multi-claude login {0}".format(name)
+        else:
+            days = (end.day - today).days
+            if days > _LOGIN_ENDS_WARN_DAYS:
+                continue
+            when = "ends today" if days <= 0 else "ends on {} ({} day{} left)".format(
+                end.day.isoformat(), days, "" if days == 1 else "s")
+            message = "login of {0} {1}; run multi-claude login {0} to sign in again".format(name, when)
+        print("{} {}".format(LOG_PREFIX, message), file=sys.stderr)
 
 
 def _local_today() -> date:
@@ -2258,14 +2363,16 @@ def _print_brief_list(config: Config, plans: Optional[dict] = None) -> int:
     now = datetime.now(timezone.utc)
     today = _local_today()
     renews_shown = _has_renewals(config)
-    rows = [("NAME", "LOGIN") + _plan_header(plans) + _renews_header(renews_shown)
-            + ("PROXY", "SHARED", "5H", "7D", "LAST USED", "STATUS")]
+    login_ends_shown = _has_login_ends(plans)
+    rows = [("NAME", "LOGIN") + _plan_header(plans) + _login_ends_header(login_ends_shown)
+            + _renews_header(renews_shown) + ("PROXY", "SHARED", "5H", "7D", "LAST USED", "STATUS")]
     has_problem = False
     for entry in _account_entries(config):
         report = usage.read_account_usage(config, config.find(entry["name"]), now)
         status = _status_cell(entry)
         has_problem = has_problem or status != "ok"
         rows.append((entry["name"], entry["login"]) + _plan_cells(plans, entry["name"])
+                    + _login_ends_cells(login_ends_shown, plans, entry["name"], now, today)
                     + _renews_cells(renews_shown, config.find(entry["name"]).renews, today)
                     + (entry["proxy"], _shared_cell(entry),
                        _window_cell(report.five_hour, now), _window_cell(report.seven_day, now),
@@ -2275,6 +2382,7 @@ def _print_brief_list(config: Config, plans: Optional[dict] = None) -> int:
     if has_problem:
         print("run multi-claude doctor for details")
     _report_plan_problems(plans)
+    _report_login_ends(plans, now, today)
     _report_renewals(config, today)
     accounts.warn_launch_settings(config, None, note_invalid=True)
     return accounts.EXIT_OK
@@ -2319,9 +2427,9 @@ def _shared_cell(entry: dict) -> str:
 
 
 def _account_entries(config: Config, with_usage: bool = False, plans: Optional[dict] = None,
-                     today: Optional[date] = None) -> List[dict]:
+                     today: Optional[date] = None, now: Optional[datetime] = None) -> List[dict]:
     """list 的表格与 JSON 共用的每账号数据；表格的列取自这里，保证两种输出口径一致。"""
-    now = datetime.now(timezone.utc)
+    now = now or datetime.now(timezone.utc)
     today = today or _local_today()
     entries = []
     for name, account in config.accounts.items():
@@ -2347,13 +2455,15 @@ def _account_entries(config: Config, with_usage: bool = False, plans: Optional[d
         if with_usage:
             entry["usage"] = usage.report_to_dict(usage.read_account_usage(config, account, now), now)
         if plans is not None:
-            # 本次没查套餐（--offline）时不加这个键，JSON 与改动前相同
+            # 本次没查套餐（--offline）时不加这两个键，JSON 与改动前相同
             entry["plan"] = plan.to_dict(plans[name])
+            entry["login_ends"] = _login_ends_dict(plans, name, now, today)
         entries.append(entry)
     return entries
 
 
-def _list_data(config: Config, exists: bool, plans: Optional[dict] = None, today: Optional[date] = None) -> dict:
+def _list_data(config: Config, exists: bool, plans: Optional[dict] = None, today: Optional[date] = None,
+               now: Optional[datetime] = None) -> dict:
     if not exists:
         return {"schema_version": 1, "configured": False, "accounts": [],
                 "routes": {"default": None, "rules": []}}
@@ -2363,7 +2473,7 @@ def _list_data(config: Config, exists: bool, plans: Optional[dict] = None, today
         "root": expand(config.root),
         "bin_dir": expand(config.bin_dir),
         "shared_dir": expand(config.shared_dir) if config.shared_dir else None,
-        "accounts": _account_entries(config, with_usage=True, plans=plans, today=today),
+        "accounts": _account_entries(config, with_usage=True, plans=plans, today=today, now=now),
         "routes": {"default": config.route_default,
                    "rules": [{"path": rule.path, "account": rule.account, "exists": os.path.isdir(expand(rule.path))}
                              for rule in config.route_rules]},

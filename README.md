@@ -378,10 +378,10 @@ work:
 #### Plan and billing
 
 ```text
-NAME   LOGIN     PLAN      BILLING      PROXY                  SHARED  5H         7D       LAST USED  STATUS
-work   keychain  max (5x)  stripe       http://127.0.0.1:7890  no      23% 14:00  41% Fri  5m ago     ok
-home   keychain  pro       apple        inherit                no      -          -        2d ago     ok
-old    keychain  token expired  -       inherit                no      -          -        9d ago     ok
+NAME  LOGIN     PLAN           BILLING  LOGIN ENDS     PROXY                  SHARED  5H         7D       LAST USED  STATUS
+work  keychain  max (5x)       stripe   11-24 (25d)    http://127.0.0.1:7890  no      23% 14:00  41% Fri  5m ago     ok
+home  keychain  pro            apple    11-04 (5d!)    inherit                no      -          -        2d ago     ok
+old   keychain  token expired  -        10-20 (ended)  inherit                no      -          -        9d ago     ok
 ```
 
 `PLAN` and `BILLING` are not cached values: every `list` asks Anthropic (`GET https://api.anthropic.com/api/oauth/profile`, the request Claude Code itself makes) with the account's own access token. `PLAN` is the subscription — `pro`, `max (5x)`, `max (20x)`, `team`, `enterprise`. `BILLING` is where the subscription is paid: `stripe` (claude.ai), `apple` (App Store), `google-play`, `aws-marketplace` and so on.
@@ -391,7 +391,16 @@ old    keychain  token expired  -       inherit                no      -        
 - `token expired` means the access token has run out and could not be renewed; the subscription itself is not affected. The reason is on stderr (`token refresh failed for work: lock_busy`). Start `claude-NAME` once and run `list` again; when the reason is `refresh_rejected` or `no_refresh_token`, log in again with `multi-claude login NAME`. `list --no-refresh` never renews and never writes to a login.
 - `-` means the account has no OAuth login, and `rejected` that the server refused the token.
 - `error` comes with a reason on stderr, for example `plan lookup failed for work: timeout (via 127.0.0.1:7890, 10.01s)`. `tls_failed` usually means the Python that runs multi-claude has no root certificates (python.org installers ship an `Install Certificates.command`).
-- `list --offline` skips the lookup — no token is read, nothing is sent — and prints the table without the two columns. `list --json` carries the same data in each account's `plan` object (`refresh` tells whether a token was renewed); scripts should use it instead of parsing the table. The lookup adds about a second, at most 15; a renewal that is under way is allowed to finish first (the first Ctrl-C only prints a notice), so that the new login is not lost.
+- `list --offline` skips the lookup — no token is read, nothing is sent — and prints the table without these columns (nor `LOGIN ENDS`). `list --json` carries the same data in each account's `plan` object (`refresh` tells whether a token was renewed); scripts should use it instead of parsing the table. The lookup adds about a second, at most 15; a renewal that is under way is allowed to finish first (the first Ctrl-C only prints a notice), so that the new login is not lost.
+
+#### Login end date
+
+A Claude Code login lasts for a fixed time; once it ends, the account has to sign in again, and renewing access tokens does not push the date back. `list` already reads each login to look up the plan, and the `LOGIN ENDS` column takes the end date from it (the same value as `loginExpiresAt` in `claude auth status --json`, Claude Code 2.1.318 and later). No request is added and the login is not read again, except right after a renewal, to pick up the new value.
+
+- `11-24 (25d)` is 25 days away, `11-04 (5d!)` ten days or less, `10-30 (today!)` later today, `10-20 (ended)` already over. A date in another year is written in full. Days are counted in your local time zone; "ended" compares the exact time.
+- Within ten days, or once ended, `list` reminds you on stderr, for example `login of home ends on 2026-11-04 (5 days left); run multi-claude login home to sign in again`. Run `multi-claude login NAME` to sign in again. An account whose renewal was refused only gets the existing `token refresh failed … run multi-claude login` line, not both.
+- `-` means no end date was found (not signed in, API key only, or the login does not carry one); when no account has one, the column is left out. `list --offline` reads no login and has no such column.
+- `list --json` gives each account `"login_ends": {"at": "2026-11-04T09:30:00Z", "days_left": 5, "ended": false}` (`at` in UTC; `days_left` by local date, negative once the date has passed), or `null`; with `--offline` the key is absent.
 
 #### Renewal date
 
@@ -654,7 +663,7 @@ Every command's `--help` ends with examples you can copy, covering its options, 
 | `multi-claude args (NAME \| --defaults) -- [ARG ...]` | Replace the fixed arguments; `--` with nothing after it clears them. |
 | `multi-claude remove NAME` | Unregister an account and delete its launcher. **The directory and the login are kept.** |
 | `multi-claude apply [-f FILE]` | Converge everything to the configuration (or to `FILE`). |
-| `multi-claude list [--verbose \| --json \| --names] [--no-refresh] [--offline]` | Show accounts, launchers, login state and the plan and billing channel looked up from Anthropic. `--json` adds usage and is meant for scripts; `--names` prints only the names; `--no-refresh` does not renew expired access tokens (never writes to a login); `--offline` skips the plan lookup (no token read, no network). A `RENEWS` column (and a `renews` key in `--json`) shows the renewal dates you recorded. |
+| `multi-claude list [--verbose \| --json \| --names] [--no-refresh] [--offline]` | Show accounts, launchers, login state and the plan and billing channel looked up from Anthropic. `--json` adds usage and is meant for scripts; `--names` prints only the names; `--no-refresh` does not renew expired access tokens (never writes to a login); `--offline` skips the plan lookup (no token read, no network). A `RENEWS` column (and a `renews` key in `--json`) shows the renewal dates you recorded; with the plan lookup, `LOGIN ENDS` (`login_ends` in `--json`) shows when each login ends. |
 | `multi-claude usage [NAME] [--json]` | Show the last known 5-hour and 7-day usage of each account. |
 | `multi-claude usage --history [NAME] [--days N] [--by day\|model] [--json]` | Token usage per day or model, counted from the session files on this machine (default: 7 days). |
 | `multi-claude doctor [--json] [--verbose] [--network]` | Check the configuration, launchers, account directories, shared links, logins and environment; `--network` also checks each account's connection to Anthropic. |
