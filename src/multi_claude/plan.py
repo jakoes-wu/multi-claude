@@ -112,6 +112,9 @@ class PlanResult(NamedTuple):
     attempts: int = 0
     # 访问令牌过期后刷新的结果：None 表示没有尝试；否则是 refresh.py 的 status
     refresh: Optional[str] = None
+    # 登录本身的到期时刻（毫秒，取自登录信息，不是服务端返回的）；与 status 无关，任何结果都可能带。
+    # 本次续期换过登录信息时是续期后的值（方案 feature-login-expiry §5.1）
+    login_expires_at_ms: Optional[int] = None
 
 
 class _Proxy(NamedTuple):
@@ -313,9 +316,31 @@ def query(config: Config, account: Account, base_env: Mapping[str, str], now_ms:
     """查询一个账号。先在本地排除不需要、不应该发请求的情况，再发请求；只有连接类失败会重试一次。
 
     访问令牌过期时先刷新（allow_refresh 为真才做），刷新不成则结果为 STATUS_EXPIRED。
+    结果里同时带上登录到期时刻，取自这次已经读出的登录信息，不为它另读一次（续期换过登录信息时除外）。
     """
     account_dir = accounts.account_dir(config, account.name)
     token = identity.read_oauth_token(account.identity, account_dir)
+    result = _query_with_token(config, account, account_dir, token, base_env, now_ms, socket_timeout,
+                               allow_refresh, on_commit, on_settled)
+    return result._replace(login_expires_at_ms=_login_expiry(account, account_dir, token, result))
+
+
+def _login_expiry(account: Account, account_dir: str, token: identity.OAuthToken,
+                  result: PlanResult) -> Optional[int]:
+    """结果对应的登录到期时刻。本次续期成功、采用了别的进程的续期结果、或写回后核对失败（SAVE_FAILED，
+    新登录信息可能已经写进去了）时，存着的登录信息可能已被换掉，重读一次，以实际存着的为准。
+
+    重读失败时返回 None（显示 -）而不是续期前的旧值：旧值可能已经过去，会把刚续期成功的登录误报为已到期。"""
+    if result.refresh in refresh.USABLE:
+        current = identity.read_oauth_token(account.identity, account_dir)
+        return current.login_expires_at_ms if current.state == identity.TOKEN_OK else None
+    return token.login_expires_at_ms
+
+
+def _query_with_token(config: Config, account: Account, account_dir: str, token: identity.OAuthToken,
+                      base_env: Mapping[str, str], now_ms: int, socket_timeout: float, allow_refresh: bool,
+                      on_commit: Callable[[], bool], on_settled: Callable[[], None]) -> PlanResult:
+    """query 的主体：用已读出的令牌查套餐（必要时先续期）。"""
     if token.state == identity.TOKEN_NONE:
         return PlanResult(STATUS_NO_LOGIN)
     if token.state != identity.TOKEN_OK:
