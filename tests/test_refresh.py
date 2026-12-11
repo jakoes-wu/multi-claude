@@ -175,6 +175,11 @@ class RenewTest(RefreshTestCase):
         with mock.patch.object(plan.identity, "read_oauth_token", return_value=unreadable) as reread:
             self.assertIsNone(plan._login_expiry(types.SimpleNamespace(identity="x"), "/nonexistent", token, result))
         reread.assert_called_once()
+        # 写回后核对失败（SAVE_FAILED）时新值可能已写进去，同样重读、以实际存着的为准
+        saved = identity.OAuthToken(identity.TOKEN_OK, "new", 2, 5)
+        with mock.patch.object(plan.identity, "read_oauth_token", return_value=saved):
+            self.assertEqual(plan._login_expiry(types.SimpleNamespace(identity="x"), "/nonexistent", token,
+                                                types.SimpleNamespace(refresh=refresh.SAVE_FAILED)), 5)
         # 没有续期时不重读，沿用开头读到的值
         with mock.patch.object(plan.identity, "read_oauth_token") as reread:
             self.assertEqual(plan._login_expiry(types.SimpleNamespace(identity="x"), "/nonexistent", token,

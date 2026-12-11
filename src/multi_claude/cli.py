@@ -2110,8 +2110,8 @@ def cmd_list(verbose: bool = False, as_json: bool = False, names_only: bool = Fa
                                                              allow_refresh=refresh_tokens)
     if as_json:
         # 只取一次今天与现在：JSON 里的 days_left、ended 与 stderr 的提示在跨午夜、跨到期时刻时也一致。
-        today = _local_today()
         now = datetime.now(timezone.utc)
+        today = now.astimezone().date()
         _print_json(_list_data(config, exists, plans, today, now))
         if exists:
             _report_plan_problems(plans)
@@ -2133,8 +2133,9 @@ def cmd_list(verbose: bool = False, as_json: bool = False, names_only: bool = Fa
         return accounts.EXIT_OK
     if "CLAUDE_CODE_CUSTOM_OAUTH_URL" in os.environ:
         warn("CLAUDE_CODE_CUSTOM_OAUTH_URL is set; LOGIN assumes the production service and may be wrong")
-    today = _local_today()
     now = datetime.now(timezone.utc)
+    # 今天由同一时刻推出：两次分别取时钟，跨午夜时天数会差一天。
+    today = now.astimezone().date()
     renews_shown = _has_renewals(config)
     login_ends_shown = _has_login_ends(plans)
     rows = [("NAME", "IDENTITY", "DIR", "PROXY", "SHARED", "LAUNCHER", "LOGIN") + _plan_header(plans)
@@ -2252,11 +2253,12 @@ def _login_ends_dict(plans: Optional[dict], name: str, now: datetime, today: dat
 def _report_login_ends(plans: Optional[dict], now: datetime, today: date) -> None:
     """登录快到期或已到期的账号打一行到 stderr（不混进 --json），提示重新登录。
 
-    续期已被拒（NEEDS_LOGIN）的账号，_report_plan_problems 已经提示过 multi-claude login，这里不再重复。"""
+    续期已被拒（NEEDS_LOGIN）或新登录信息没存下来（SAVE_FAILED）的账号，_report_plan_problems
+    已经提示过 multi-claude login，这里不再重复。"""
     if plans is None:
         return
     for name, result in plans.items():
-        if result.refresh in refresh.NEEDS_LOGIN:
+        if result.refresh in refresh.NEEDS_LOGIN or result.refresh == refresh.SAVE_FAILED:
             continue
         end = _login_end(result.login_expires_at_ms)
         if end is None:
@@ -2361,7 +2363,8 @@ def _print_brief_list(config: Config, plans: Optional[dict] = None) -> int:
         # 与完整输出相同：LOGIN 与由它得出的 STATUS 都按正式服务探测，这时可能不准。
         warn("CLAUDE_CODE_CUSTOM_OAUTH_URL is set; LOGIN assumes the production service and may be wrong")
     now = datetime.now(timezone.utc)
-    today = _local_today()
+    # 今天由同一时刻推出：两次分别取时钟，跨午夜时天数会差一天。
+    today = now.astimezone().date()
     renews_shown = _has_renewals(config)
     login_ends_shown = _has_login_ends(plans)
     rows = [("NAME", "LOGIN") + _plan_header(plans) + _login_ends_header(login_ends_shown)

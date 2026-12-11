@@ -327,11 +327,11 @@ def query(config: Config, account: Account, base_env: Mapping[str, str], now_ms:
 
 def _login_expiry(account: Account, account_dir: str, token: identity.OAuthToken,
                   result: PlanResult) -> Optional[int]:
-    """结果对应的登录到期时刻。本次续期成功或采用了别的进程的续期结果时，登录信息已被换掉，
-    到期日可能随之变了，重读一次；SAVE_FAILED 时存着的仍是旧登录信息，重读也是旧值，所以不读。
+    """结果对应的登录到期时刻。本次续期成功、采用了别的进程的续期结果、或写回后核对失败（SAVE_FAILED，
+    新登录信息可能已经写进去了）时，存着的登录信息可能已被换掉，重读一次，以实际存着的为准。
 
     重读失败时返回 None（显示 -）而不是续期前的旧值：旧值可能已经过去，会把刚续期成功的登录误报为已到期。"""
-    if result.refresh in (refresh.REFRESHED, refresh.ADOPTED):
+    if result.refresh in refresh.USABLE:
         current = identity.read_oauth_token(account.identity, account_dir)
         return current.login_expires_at_ms if current.state == identity.TOKEN_OK else None
     return token.login_expires_at_ms

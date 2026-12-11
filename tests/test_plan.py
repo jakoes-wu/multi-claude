@@ -643,6 +643,8 @@ class LoginEndsCellTest(CliTestCase):
             "gone": plan.PlanResult(plan.STATUS_OK, login_expires_at_ms=ms(self.now - timedelta(hours=1))),
             "rejected": plan.PlanResult(plan.STATUS_EXPIRED, refresh="refresh_rejected",
                                         login_expires_at_ms=ms(self.now - timedelta(days=2))),
+            "unsaved": plan.PlanResult(plan.STATUS_OK, refresh="save_failed",
+                                       login_expires_at_ms=ms(self.now - timedelta(days=2))),
             "none": plan.PlanResult(plan.STATUS_NO_LOGIN),
         }
         text = self.report(results)
@@ -650,6 +652,8 @@ class LoginEndsCellTest(CliTestCase):
         self.assertNotIn("far", text)
         # 续期已被拒的账号由原有提示负责，不重复
         self.assertNotIn("rejected", text)
+        # 新登录信息没存下来的账号已有“could not be saved”提示，同样不重复
+        self.assertNotIn("unsaved", text)
         self.assertNotIn("none", text)
         self.assertEqual(self.report(None), "")
         # 今天稍后到期：按本机日期算 0 天时写 ends today（本机时区让它跨日时跳过该断言）

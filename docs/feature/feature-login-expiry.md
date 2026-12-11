@@ -96,7 +96,7 @@ def query(...同原签名...) -> PlanResult:
 
 `_query_with_token` 是原第 319-357 行，一字不改，只把局部变量 `account_dir`、`token` 改为参数。
 
-`_login_expiry`：`result.refresh` 是 `refresh.REFRESHED` 或 `refresh.ADOPTED`（登录信息刚被换过）时，重读一次 `identity.read_oauth_token`，取到值就用新值；其它情况用开头读到的 `token.login_expires_at_ms`。`SAVE_FAILED` 时存着的仍是旧的，不重读。重读只发生在本次确实续期的账号上，平时读取次数不变。
+`_login_expiry`：`result.refresh` 属于 `refresh.USABLE`（`REFRESHED`、`ADOPTED`、`SAVE_FAILED`，登录信息可能刚被换过；`SAVE_FAILED` 是写回后核对失败，新值可能已经写进去）时，重读一次 `identity.read_oauth_token`，取到值就用实际存着的值，读不到返回 None（显示 `-`，不退回可能已过去的旧值）；其它情况用开头读到的 `token.login_expires_at_ms`。`SAVE_FAILED` 的账号已有“新登录没存下来”的提示，不再另打到期提醒。（2026-12-11 按 PR #72 Sourcery 意见修订）重读只发生在本次确实续期的账号上，平时读取次数不变。
 
 **显示（cli.py）**
 
