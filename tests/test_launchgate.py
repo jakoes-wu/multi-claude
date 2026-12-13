@@ -97,7 +97,9 @@ class _TraceHTTP(_ThreadingHTTP):
             raise OSError("test fault: hang")
         if fault in ("drop", "reset"):
             if fault == "reset":
-                raw.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                # linger{开, 0 秒} 让 close 发 RST；Winsock 的 linger 是两个 u_short，POSIX 是两个 int。
+                linger = struct.pack("HH" if WINDOWS else "ii", 1, 0)
+                raw.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
             raw.close()
             raise OSError("test fault: " + fault)
         try:
@@ -540,6 +542,7 @@ class ChecksTest(unittest.TestCase):
         """§8-5/6：loc 不符、证书校验失败 → 立即失败，只连 1 次。"""
         self.trace.httpd.loc = "SG"
         result = self.direct_only()
+        self.assertFalse(result.ok)
         self.assertIn("loc is SG", result.detail)
         self.assertNotIn("retried", result.detail)
         self.assertEqual(self.trace.connections, 1)
@@ -547,6 +550,7 @@ class ChecksTest(unittest.TestCase):
         self.trace.httpd.connections = 0
         del os.environ[launchgate.TEST_CA_ENV]
         result = self.direct_only()
+        self.assertFalse(result.ok)
         self.assertIn("TLS certificate verification failed", result.detail)
         self.assertNotIn("retried", result.detail)
         self.assertEqual(self.trace.connections, 1)
