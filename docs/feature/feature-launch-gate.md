@@ -113,7 +113,7 @@
 
 #### 5.1.2 检查（`launchgate.py`）
 
-- 检查项顺序与结构同 multi-codex `run_checks`：`clash` → `proxy-port` → `direct-country` → `proxy-country`；`CheckResult(item, ok, detail, elapsed_ms)`；超时：端口 3 秒、trace 8 秒、Clash 3 秒；不重试。
+- 检查项顺序与结构同 multi-codex `run_checks`：`clash` → `proxy-port` → `direct-country` → `proxy-country`；`CheckResult(item, ok, detail, elapsed_ms)`；超时：端口 3 秒、trace 8 秒、Clash 3 秒；原为不重试；2026-12-13 起两项查国家只在连接被对方中途断开（含代理回 502/503/504）时重试一次，见 `feature-netgate-retry.md`。
 - 端口与国家按 §3 判定规则，代理取自“实际代理”。`detail` 里代理只写 `scheme://host:port` 与变量名、来源（`launcher` / `shell` / `settings.json`），不写用户名密码（同 `netcheck.py` 输出纪律）。
 - 直连请求用 `http.client.HTTPSConnection`（不读环境代理）；经代理：TCP 连代理 → `netcheck._tunnel` → `ssl` 包装（`server_hostname=api.anthropic.com`）→ 发 `GET /cdn-cgi/trace`，读响应（上限 64 KiB），状态非 200 / 无 `loc` / `loc` 不等 → 失败。TLS 证书校验失败附“Python 找不到系统 CA 证书”提示；实际 env 里设了 `NODE_EXTRA_CA_CERTS` 且文件可用时一并加载（与 `netcheck._usable_ca` 一致，公司代理换证书的场景）。
 - Clash：`read_clash_state(address, secret)` 返回 `(mode, tun)`，TCP / unix 套接字 / 命名管道三种取法与 401、非 200、缺字段的报错同 multi-codex；`clash_tun` 要求 `tun is True and mode != "direct"`，`clash_global` 要求 `mode == "global"`；未设接口 → 失败，提示 `multi-claude clash-api auto`。

@@ -23,7 +23,7 @@ import sys
 import threading
 import time
 import urllib.parse
-from typing import List, NamedTuple, Optional, Tuple
+from typing import Callable, List, NamedTuple, Optional, Tuple
 
 from . import __version__, netcheck, platform
 from .config import NETCHECK_SKIP_ENV, PIPE_PREFIX, Account, Config
@@ -51,6 +51,10 @@ ITEM_PORT = "proxy-port"
 ITEM_DIRECT = "direct-country"
 ITEM_PROXY = "proxy-country"
 
+# CheckFailure.kind：查国家时连接被对方中途断开，可以立即重试一次（见 _retry_once）。
+KIND_TRANSIENT = "transient"
+# 代理回这些状态码表示它连上游失败（网关类错误），与连接被断同属线路瞬时问题。
+_TRANSIENT_PROXY_STATUS = (502, 503, 504)
 # 3.8/3.9 上 socket.timeout 与 TimeoutError 是两个类，3.10 起才是别名，两个都要接。
 _TIMEOUTS = (socket.timeout, TimeoutError)
 
@@ -70,6 +74,7 @@ class CheckFailure(Exception):
     kind 是失败类别，只有 Clash 接口读取设置（read_clash_state）：unreachable 连不上 / 超时，auth 被拒（401），
     http 其它非 200，not-clash 回包不像 mihomo，other 其它。启动检查只用消息文字；自动查找（clashfind）
     按 kind 写每个候选的结果说明，不靠匹配文字。
+    查出口国家（_check_country）另用 transient：连接被对方中途断开，run_checks 会对它重试一次（见 _transient）。
     """
 
     def __init__(self, message: str, kind: str = "other") -> None:
@@ -130,7 +135,9 @@ def run_checks(config: Config, account: Account, stop_on_failure: bool) -> List[
     """按 clash → proxy-port → direct-country → proxy-country 的顺序检查账号开启的项。
 
     stop_on_failure=True 用于放行判断：第一项失败就停，失败时尽快拒绝启动；
-    `netcheck NAME` 诊断用 False，逐项列出全部结果。不重试：这是一次性的放行判断，重试只会拖慢启动。
+    `netcheck NAME` 诊断用 False，逐项列出全部结果。
+    两项查出口国家在“连接被对方中途断开”（kind=transient）时立即重试一次，其余失败不重试（_retry_once）；
+    clash、proxy-port 只连本机，不重试。
     经代理查国家依赖 proxy-port 求出的线路；线路求不出（proxy-port 失败在第 0–3 条）时，proxy-country 记同一原因。
     """
     check = account.net_check
@@ -154,8 +161,9 @@ def run_checks(config: Config, account: Account, stop_on_failure: bool) -> List[
     if check.level in ("basic", "strict"):
         steps.append((ITEM_PORT, lambda: _check_port(line())))
     if check.level == "strict":
-        steps.append((ITEM_DIRECT, lambda: _check_country(None, None, check.country)))
-        steps.append((ITEM_PROXY, lambda: _check_country(line().proxy, line().env, check.country)))
+        steps.append((ITEM_DIRECT, lambda: _retry_once(lambda: _check_country(None, None, check.country))))
+        steps.append((ITEM_PROXY, lambda: _retry_once(
+            lambda: _check_country(line().proxy, line().env, check.country))))
     results = []
     for item, step in steps:
         start = time.monotonic()
@@ -169,6 +177,27 @@ def run_checks(config: Config, account: Account, stop_on_failure: bool) -> List[
         if not ok and stop_on_failure:
             break
     return results
+
+
+def _retry_once(step: Callable[[], str]) -> str:
+    """执行一项查国家的检查；第一次以 transient 失败时立即再试一次。
+
+    2026-12-13 实测：本机所有线路共用的第一跳中转机偶发丢新建连接（约 3%），mihomo 已回 CONNECT 200
+    或 TUN 已接下连接后才拨号，拨不通就断开，客户端看到的是握手读到 EOF。重来一次即可通过。
+    超时、国家不符、证书错误等不是 transient，立即失败：重试对它们没用，只会让真问题的拒绝晚一倍。
+    不等待直接重试：失败来自新建连接偶发丢失，不是对方限流。
+    通过时 detail 末尾带上第一次的原因（`netcheck NAME` 能看到）；两次都失败时说明里带上第一次的原因。
+    """
+    try:
+        return step()
+    except CheckFailure as first:
+        if first.kind != KIND_TRANSIENT:
+            raise
+        try:
+            detail = step()
+        except CheckFailure as second:
+            raise CheckFailure("{} (retried once; first attempt: {})".format(second, first), second.kind)
+        return "{}; passed on retry after: {}".format(detail, first)
 
 
 def gate(config: Config, account: Account, hint: str) -> Optional[str]:
@@ -338,11 +367,12 @@ def _open_via_proxy(proxy: "netcheck.Proxy", host: str, port: int, context: ssl.
     try:
         failure = netcheck.tunnel(sock, host, port, proxy.authorization)
         if failure is not None:
-            raise CheckFailure(_tunnel_text(failure, proxy))
+            raise CheckFailure(_tunnel_text(failure, proxy), _tunnel_kind(failure))
         try:
             return context.wrap_socket(sock, server_hostname=host)
         except OSError as exc:
-            raise CheckFailure("{} (via {}): {}".format(TRACE_PATH, proxy_label(proxy), _classify(exc)))
+            raise CheckFailure("{} (via {}): {}".format(TRACE_PATH, proxy_label(proxy), _classify(exc)),
+                               _failure_kind(exc))
     except BaseException:
         sock.close()
         raise
@@ -360,6 +390,15 @@ def _tunnel_text(failure: Tuple[str, Optional[int]], proxy: "netcheck.Proxy") ->
     if status is not None:
         return "the proxy {} could not reach {} (CONNECT {})".format(via, TRACE_HOST, status)
     return "the proxy {} closed the connection instead of reaching {}".format(via, TRACE_HOST)
+
+
+def _tunnel_kind(failure: Tuple[str, Optional[int]]) -> str:
+    """CONNECT 失败里只有“代理把连接断了”（netcheck._tunnel 的 OSError / 没收到数据，状态码 None）和
+    代理连上游失败的 502/503/504 算 transient；代理超时（proxy_upstream_timeout）不算，理由见 _transient。"""
+    code, status = failure
+    if code == "proxy_upstream_failed" and (status is None or status in _TRANSIENT_PROXY_STATUS):
+        return KIND_TRANSIENT
+    return "other"
 
 
 def _check_country(proxy: Optional["netcheck.Proxy"], env: Optional[dict], country: str) -> str:
@@ -383,7 +422,7 @@ def _check_country(proxy: Optional["netcheck.Proxy"], env: Optional[dict], count
             response = conn.getresponse()
             body = response.read(MAX_RESPONSE_BYTES)
         except (OSError, http.client.HTTPException) as exc:
-            raise CheckFailure("{} ({}): {}".format(TRACE_PATH, via, _classify(exc)))
+            raise CheckFailure("{} ({}): {}".format(TRACE_PATH, via, _classify(exc)), _failure_kind(exc))
     finally:
         conn.close()
     if response.status != 200:
@@ -403,6 +442,28 @@ def parse_loc(body: bytes) -> Optional[str]:
         if sep and key.strip() == "loc":
             return value.strip()
     return None
+
+
+def _transient(exc: BaseException) -> bool:
+    """底层异常是否属于“连接被对方中途断开”，即值得立即重试一次。
+
+    实测（macOS，Python 3.8–3.14）握手被断时抛 SSLEOFError、ConnectionResetError（RST）、
+    SSLZeroReturnError（3.8 + OpenSSL 3），RST 后客户端还在发送时是 BrokenPipeError；Windows 上可能是
+    ConnectionAbortedError。SSLEOFError / SSLZeroReturnError 是 ssl.SSLError 的子类，
+    必须在这里先认出来，其它 SSLError（含证书错误）不算。超时故意不算：直连被长期封锁最常见的表现就是超时，
+    重试只会让拒绝晚一倍，而实测的偶发失败没有一次是超时。
+    """
+    if isinstance(exc, (ssl.SSLEOFError, ssl.SSLZeroReturnError)):
+        return True
+    if isinstance(exc, _TIMEOUTS):
+        return False
+    # RemoteDisconnected 是 ConnectionResetError 的子类，已含在内。
+    return isinstance(exc, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError,
+                            http.client.IncompleteRead))
+
+
+def _failure_kind(exc: BaseException) -> str:
+    return KIND_TRANSIENT if _transient(exc) else "other"
 
 
 def _classify(exc: BaseException) -> str:

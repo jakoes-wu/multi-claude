@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The `strict` pre-launch network check now tries the `/cdn-cgi/trace` request once more when the connection is
+  cut off midway (TLS handshake ended by the other side, connection reset, or the proxy answering `CONNECT` with
+  502/503/504). A shared relay hop dropping about 3% of new connections used to refuse a launch now and then; a
+  second attempt makes that rare. Timeouts, a wrong country, certificate errors, and other replies still fail at
+  once. `multi-claude netcheck NAME` shows `passed on retry after: ...` when the second attempt was needed.
+
 ## [0.22.0] - 2026-12-11
 
 ### Added
