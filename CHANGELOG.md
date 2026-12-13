@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.22.1] - 2026-12-13
+
 ### Changed
 
 - The `strict` pre-launch network check now tries the `/cdn-cgi/trace` request once more when the connection is
@@ -485,7 +487,8 @@ First release (macOS and Linux).
   program (`.../@anthropic-ai/claude-code/bin/claude.exe`) and the Linux
   systemd user service of the background supervisor.
 
-[Unreleased]: https://github.com/jakoes-wu/multi-claude/compare/v0.22.0...HEAD
+[Unreleased]: https://github.com/jakoes-wu/multi-claude/compare/v0.22.1...HEAD
+[0.22.1]: https://github.com/jakoes-wu/multi-claude/compare/v0.22.0...v0.22.1
 [0.22.0]: https://github.com/jakoes-wu/multi-claude/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/jakoes-wu/multi-claude/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/jakoes-wu/multi-claude/compare/v0.19.0...v0.20.0
