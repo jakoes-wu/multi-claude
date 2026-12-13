@@ -9,6 +9,7 @@ Clash 自动查找只看 MULTI_CLAUDE_TEST_CLASH_PROCESSES 指向的假进程列
 请求真正发往的主机端口；所以 launcher 模式在 NO_PROXY 里追加的 127.0.0.1 不影响经代理的检查。
 """
 
+import http.client
 import http.server
 import json
 import os
@@ -17,6 +18,7 @@ import shutil
 import socket
 import socketserver
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
@@ -77,15 +79,47 @@ class _ThreadingHTTP(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
 
 
+class _TraceHTTP(_ThreadingHTTP):
+    """逐个连接做 TLS 握手（而不是把监听 socket 整个包成 TLS），以便在握手前按 faults 模拟线路故障。
+
+    faults 按连接顺序取：drop 直接关闭、reset 发 RST、hang 收下后不回任何数据（stop 时关闭）。
+    被处理掉的连接在 get_request 里抛 OSError，socketserver 跳过它、继续服务；connections 计入全部连接，
+    含握手失败的，用来断言客户端连了几次（count 只计到达 do_GET 的请求）。
+    """
+
+    def get_request(self):
+        raw, address = self.socket.accept()
+        with self.lock:
+            self.connections += 1
+            fault = self.faults.pop(0) if self.faults else None
+        if fault == "hang":
+            self.hung.append(raw)
+            raise OSError("test fault: hang")
+        if fault in ("drop", "reset"):
+            if fault == "reset":
+                # linger{开, 0 秒} 让 close 发 RST；Winsock 的 linger 是两个 u_short，POSIX 是两个 int。
+                linger = struct.pack("HH" if WINDOWS else "ii", 1, 0)
+                raw.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
+            raw.close()
+            raise OSError("test fault: " + fault)
+        try:
+            return self.context.wrap_socket(raw, server_side=True), address
+        except BaseException:
+            raw.close()
+            raise
+
+
 class TraceServer(object):
-    """本地 TLS 假 trace 服务；loc / status 可随时改，count 记录收到的请求数。"""
+    """本地 TLS 假 trace 服务；loc / status / faults 可随时改，count 记录收到的请求数，connections 记录连接数。"""
 
     def __init__(self, loc="US"):
-        self.httpd = _ThreadingHTTP((TRACE_HOST, 0), _TraceHandler)
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(CERT, KEY)
-        self.httpd.socket = context.wrap_socket(self.httpd.socket, server_side=True)
+        self.httpd = _TraceHTTP((TRACE_HOST, 0), _TraceHandler)
+        self.httpd.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.httpd.context.load_cert_chain(CERT, KEY)
         self.httpd.lock = threading.Lock()
+        self.httpd.connections = 0
+        self.httpd.faults = []
+        self.httpd.hung = []
         self.httpd.count = 0
         self.httpd.loc = loc
         self.httpd.status = 200
@@ -97,8 +131,14 @@ class TraceServer(object):
     def count(self):
         return self.httpd.count
 
+    @property
+    def connections(self):
+        return self.httpd.connections
+
     def stop(self):
         self.httpd.shutdown()
+        for sock in self.httpd.hung:
+            sock.close()
         self.httpd.server_close()
 
 
@@ -445,15 +485,111 @@ class ChecksTest(unittest.TestCase):
         self.assertIn("TLS certificate verification failed", found["direct-country"].detail)
 
     def test_strict_proxy_replies(self):
-        """R-B3：代理 407 → 说明要用户名密码；502 → 说明 CONNECT 状态。"""
+        """R-B3：代理 407 → 说明要用户名密码、不重试；502 → 说明 CONNECT 状态，属代理连上游失败，重试一次。"""
         proxy = self.proxy()
-        for status, fragment in ((407, "asks for a user name and password (407)"), (502, "(CONNECT 502)")):
+        for status, fragment, connects in ((407, "asks for a user name and password (407)", 1),
+                                           (502, "(CONNECT 502)", 2)):
             with self.subTest(status=status):
                 proxy.server.status = status
+                del proxy.server.targets[:]
                 found = self.by_item(self.results(proxy.url, "strict"))
                 self.assertTrue(found["proxy-port"].ok, found)
                 self.assertFalse(found["proxy-country"].ok)
                 self.assertIn(fragment, found["proxy-country"].detail)
+                self.assertEqual(len(proxy.server.targets), connects)
+                self.assertEqual("retried once" in found["proxy-country"].detail, connects == 2)
+
+    # 查国家时连接被对方中途断开：重试一次（docs/feature/feature-netgate-retry.md §8）。
+    # 直连用例设 strict、不配代理：proxy-country 因没有代理而失败、不连 trace，connections 只来自直连。
+
+    def direct_only(self):
+        return self.by_item(self.results("inherit", "strict"))["direct-country"]
+
+    def test_retry_direct_after_drop_or_reset(self):
+        """§8-1/2：直连第 1 个连接被关闭或 RST、第 2 个正常 → 通过，detail 带第一次原因，共连 2 次。"""
+        for fault in ("drop", "reset"):
+            with self.subTest(fault=fault):
+                self.trace.httpd.connections = 0
+                self.trace.httpd.faults = [fault]
+                result = self.direct_only()
+                self.assertTrue(result.ok, result)
+                self.assertTrue(result.detail.startswith("loc=US (direct); passed on retry after: "), result.detail)
+                self.assertEqual(self.trace.connections, 2)
+
+    def test_retry_via_proxy_after_drop(self):
+        """§8-3：代理回 CONNECT 200 后上游断开（模拟 mihomo 拨号失败）→ proxy-country 重试后通过。"""
+        proxy = self.proxy()
+        other = TraceServer()
+        self.addCleanup(other.stop)
+        proxy.server.redirect = other.port
+        other.httpd.faults = ["drop"]
+        found = self.by_item(self.results(proxy.url, "strict"))
+        self.assertTrue(found["proxy-country"].ok, found)
+        self.assertIn("passed on retry after", found["proxy-country"].detail)
+        self.assertEqual(len(proxy.server.targets), 2)
+        self.assertEqual(other.connections, 2)
+        self.assertNotIn("retry", found["direct-country"].detail)
+
+    def test_retry_gives_up_after_second_drop(self):
+        """§8-4：连续两次被断开 → 失败，说明带第一次原因，只连 2 次。"""
+        self.trace.httpd.faults = ["drop", "drop"]
+        result = self.direct_only()
+        self.assertFalse(result.ok)
+        self.assertIn("(retried once; first attempt: ", result.detail)
+        self.assertEqual(self.trace.connections, 2)
+
+    def test_no_retry_for_country_or_certificate(self):
+        """§8-5/6：loc 不符、证书校验失败 → 立即失败，只连 1 次。"""
+        self.trace.httpd.loc = "SG"
+        result = self.direct_only()
+        self.assertFalse(result.ok)
+        self.assertIn("loc is SG", result.detail)
+        self.assertNotIn("retried", result.detail)
+        self.assertEqual(self.trace.connections, 1)
+        self.trace.httpd.loc = "US"
+        self.trace.httpd.connections = 0
+        del os.environ[launchgate.TEST_CA_ENV]
+        result = self.direct_only()
+        self.assertFalse(result.ok)
+        self.assertIn("TLS certificate verification failed", result.detail)
+        self.assertNotIn("retried", result.detail)
+        self.assertEqual(self.trace.connections, 1)
+
+    def test_no_retry_when_proxy_port_dead(self):
+        """§8-8：本机代理端口不通 → proxy-country 不重试（_open_via_proxy 只调 1 次）。"""
+        dead = "http://127.0.0.1:{}".format(closed_port())
+        with mock.patch.object(launchgate, "_open_via_proxy", wraps=launchgate._open_via_proxy) as opener:
+            found = self.by_item(self.results(dead, "strict"))
+        self.assertFalse(found["proxy-country"].ok)
+        self.assertNotIn("retried", found["proxy-country"].detail)
+        self.assertEqual(opener.call_count, 1)
+
+    def test_no_retry_on_timeout(self):
+        """§8-10：对方收下连接后不回数据 → 超时，不重试，只连 1 次。"""
+        self.trace.httpd.faults = ["hang"]
+        with mock.patch.object(launchgate, "TRACE_TIMEOUT_SEC", 0.3):
+            result = self.direct_only()
+        self.assertFalse(result.ok)
+        self.assertIn("timed out", result.detail)
+        self.assertNotIn("retried", result.detail)
+        self.assertEqual(self.trace.connections, 1)
+
+    def test_transient_classification(self):
+        """§5.1：只有“连接被对方断开”类异常算瞬时；超时、证书错误、其它 SSL 错误、DNS、拒绝连接不算。"""
+        transient = [ssl.SSLEOFError(), ssl.SSLZeroReturnError(), ConnectionResetError(), ConnectionAbortedError(),
+                     BrokenPipeError(), http.client.RemoteDisconnected("x"), http.client.IncompleteRead(b"")]
+        lasting = [socket.timeout(), TimeoutError(), ssl.SSLCertVerificationError(), ssl.SSLError(),
+                   socket.gaierror(), ConnectionRefusedError(), OSError()]
+        for exc in transient:
+            self.assertTrue(launchgate._transient(exc), exc)
+        for exc in lasting:
+            self.assertFalse(launchgate._transient(exc), exc)
+        self.assertEqual(launchgate._tunnel_kind(("proxy_upstream_failed", None)), launchgate.KIND_TRANSIENT)
+        self.assertEqual(launchgate._tunnel_kind(("proxy_upstream_failed", 503)), launchgate.KIND_TRANSIENT)
+        self.assertEqual(launchgate._tunnel_kind(("proxy_upstream_failed", 403)), "other")
+        self.assertEqual(launchgate._tunnel_kind(("proxy_upstream_timeout", None)), "other")
+        self.assertEqual(launchgate._tunnel_kind(("proxy_auth", 407)), "other")
+        self.assertEqual(launchgate._tunnel_kind(("proxy_bad_reply", None)), "other")
 
     def test_strict_https_proxy(self):
         """R-B3：实际代理是 https:// → proxy-country 失败并说明 strict 不支持；setting_warning 也提醒。"""

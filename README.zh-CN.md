@@ -210,7 +210,7 @@ SOCKS 地址一律拒绝：[Claude Code 不支持 SOCKS 代理](https://code.cla
 | 设置 | 检查内容 |
 | ---- | ---- |
 | `multi-claude netcheck 名称 basic` | Claude Code 将要使用的代理端口能建立 TCP 连接（超时 3 秒）。 |
-| `multi-claude netcheck 名称 strict [--country 国家代码]` | 先查端口，再分别直连（不走代理）和经代理请求 `https://api.anthropic.com/cdn-cgi/trace`：两次的 `loc` 都必须等于指定国家（默认 `US`）。这一档只支持 `http://` 代理。 |
+| `multi-claude netcheck 名称 strict [--country 国家代码]` | 先查端口，再分别直连（不走代理）和经代理请求 `https://api.anthropic.com/cdn-cgi/trace`：两次的 `loc` 都必须等于指定国家（默认 `US`）。连接中途被断开或代理回 502/503/504 时再试一次（超时不重试）。这一档只支持 `http://` 代理。 |
 | `multi-claude netcheck 名称 --clash-tun on` | Clash / mihomo 开着 TUN 且不在 `direct` 模式，经其外部控制接口的 `GET /configs` 读取。与档位无关。 |
 | `multi-claude netcheck 名称 --clash-global on` | Clash / mihomo 处于全局模式。不同时开 `--clash-tun on` 时只能管住发往代理端口的流量，会打印警告。 |
 | `multi-claude netcheck 名称 --clash on` | 两项 Clash 检查一起开（上面两项的简写；`--clash off` 两项都关）。 |

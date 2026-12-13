@@ -219,7 +219,7 @@ Off by default, set per account. When it is on, `claude-<name>`, `claude-auto`, 
 | Setting | Checks |
 | ---- | ---- |
 | `multi-claude netcheck NAME basic` | The proxy Claude Code will use accepts a TCP connection (3 s timeout). |
-| `multi-claude netcheck NAME strict [--country CC]` | The port, then `https://api.anthropic.com/cdn-cgi/trace` fetched directly (no proxy) and through the proxy: both must report `loc` equal to `CC` (default `US`). Only `http://` proxies are supported here. |
+| `multi-claude netcheck NAME strict [--country CC]` | The port, then `https://api.anthropic.com/cdn-cgi/trace` fetched directly (no proxy) and through the proxy: both must report `loc` equal to `CC` (default `US`). If the connection is cut off midway or the proxy answers 502/503/504, the request is tried once more (timeouts are not retried). Only `http://` proxies are supported here. |
 | `multi-claude netcheck NAME --clash-tun on` | Clash / mihomo has TUN on and is not in `direct` mode, read from `GET /configs` of its external controller. Independent of the level. |
 | `multi-claude netcheck NAME --clash-global on` | Clash / mihomo is in global mode. Without `--clash-tun on` it only covers traffic sent to the proxy port, so a warning is printed. |
 | `multi-claude netcheck NAME --clash on` | Both Clash checks (shorthand for the two above; `--clash off` turns both off). |
