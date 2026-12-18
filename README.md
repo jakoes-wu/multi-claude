@@ -219,7 +219,7 @@ Off by default, set per account. When it is on, `claude-<name>`, `claude-auto`, 
 | Setting | Checks |
 | ---- | ---- |
 | `multi-claude netcheck NAME basic` | The proxy Claude Code will use accepts a TCP connection (3 s timeout). |
-| `multi-claude netcheck NAME strict [--country CC]` | The port, then `https://api.anthropic.com/cdn-cgi/trace` fetched without a proxy (with Clash TUN on, that request goes through TUN) and through the proxy: both must report `loc` equal to `CC` (default `US`). If the connection is cut off midway or the proxy answers 502/503/504, the request is tried once more (timeouts are not retried). Only `http://` proxies are supported here. |
+| `multi-claude netcheck NAME strict [--country CC]` | The port, then `https://api.anthropic.com/cdn-cgi/trace` fetched without a proxy (with Clash TUN on, that request usually goes through TUN) and through the proxy: both must report `loc` equal to `CC` (default `US`). If the connection is cut off midway or the proxy answers 502/503/504, the request is tried once more (timeouts are not retried). Only `http://` proxies are supported here. |
 | `multi-claude netcheck NAME --clash-tun on` | Clash / mihomo has TUN on and is not in `direct` mode, read from `GET /configs` of its external controller. Independent of the level. |
 | `multi-claude netcheck NAME --clash-global on` | Clash / mihomo is in global mode. Without `--clash-tun on` it only covers traffic sent to the proxy port, so a warning is printed. |
 | `multi-claude netcheck NAME --clash on` | Both Clash checks (shorthand for the two above; `--clash off` turns both off). |
@@ -241,7 +241,7 @@ A launch that passes prints one line to stderr, `multi-claude: network check pas
 
 ```text
 multi-claude: Claude Code was not started: network check failed for account work (strict, US, clash tun)
-  failed:    exit country of requests without a proxy (these go through Clash TUN): connection cut off by the other side (SSLEOFError); retried once, failed the same way (10141 ms)
+  failed:    exit country of requests without a proxy (Clash TUN is on): connection cut off by the other side (SSLEOFError); retried once, failed the same way (10141 ms)
   likely:    the Clash node in use is down, or the line to it is dropping connections (in rule mode, api.anthropic.com may also match a DIRECT rule)
   fix:       switch Clash to another node, or wait a minute and try again
   check all: multi-claude netcheck work

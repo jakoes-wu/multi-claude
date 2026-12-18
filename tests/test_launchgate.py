@@ -742,7 +742,8 @@ class ChecksTest(unittest.TestCase):
         self.assertEqual(lines[0], "multi-claude: Claude Code was not started: network check failed for account "
                                    "work (basic); note")
         self.assertEqual(lines[1], "  failed:    proxy port: x not reachable (3 ms)")
-        self.assertEqual(lines[2], "  likely:    the proxy is not running, or it listens on another port")
+        self.assertEqual(lines[2], "  likely:    the proxy is not running, it listens on another port, or its host "
+                                   "name cannot be resolved")
         self.assertTrue(lines[3].startswith("  fix:       start it, or correct the proxy shown above: "
                                             "multi-claude proxy work PORT"), lines[3])
         self.assertEqual(lines[4], "  check all: multi-claude netcheck work")
@@ -766,8 +767,8 @@ class ChecksTest(unittest.TestCase):
         text = launchgate.failure_text(account, results, "claude-work")
         self.assertIn("  passed:    Clash settings (mode=rule, tun on; the node itself is not tested)",
                       text.split("\n"))
-        self.assertIn("  likely:    Clash or the proxy is not running, or it listens on another port",
-                      text.split("\n"))
+        self.assertIn("  likely:    Clash or the proxy is not running, it listens on another port, or its host name "
+                      "cannot be resolved", text.split("\n"))
         self.assertTrue(text.endswith("multi-claude netcheck work off --clash off"), text)
 
     # 失败提示改可读（docs/feature/feature-netgate-readable.md §8 第 2–6 条）
@@ -776,7 +777,7 @@ class ChecksTest(unittest.TestCase):
         """§5.1.3：不设代理那一项按 TUN 三态命名，三种都不写 direct；其余项用大白话名。"""
         label = launchgate.item_label
         self.assertEqual(label("direct-country", True),
-                         "exit country of requests without a proxy (these go through Clash TUN)")
+                         "exit country of requests without a proxy (Clash TUN is on)")
         self.assertEqual(label("direct-country", False), "exit country of requests without a proxy (Clash TUN is off)")
         self.assertEqual(label("direct-country"), "exit country of requests without a proxy")
         for tun in (True, False, None):
@@ -811,6 +812,15 @@ class ChecksTest(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("connection refused", result.detail)
         self.assertEqual(result.reason, launchgate.REASON_NETWORK)
+
+    def test_unresolvable_proxy_host_is_port(self):
+        """§5.1.4：代理主机名解析不了 → port，likely 提到主机名解析。"""
+        config, account = self.config("http://no-such-host.invalid:7901", "basic")
+        with mock.patch.object(socket, "create_connection", side_effect=socket.gaierror(8, "nodename")):
+            (result,) = launchgate.run_checks(config, account, stop_on_failure=False)
+        self.assertEqual(result.reason, launchgate.REASON_PORT)
+        self.assertIn("DNS lookup failed (gaierror)", result.detail)
+        self.assertIn("host name cannot be resolved", dict(launchgate.hint_lines(result, account))["likely"])
 
     def test_no_proxy_is_setting(self):
         """§8-6：没有生效的代理 → setting，消息已写明怎么改，不出 likely / fix。"""
@@ -913,9 +923,23 @@ class ChecksTest(unittest.TestCase):
         # 经代理那一项：没有 rule 模式后缀；没开 Clash 检查时说代理的上游服务器。
         self.assertNotIn("DIRECT rule", self.hints("proxy-country", "cut", clash=True)["likely"])
         self.assertIn("the proxy's upstream server", self.hints("proxy-country", "cut")["likely"])
-        timeouts = {self.hints("direct-country", "timeout", tun=tun, clash=clash)["likely"]
-                    for tun, clash in ((True, True), (False, True), (None, False))}
-        self.assertEqual(len(timeouts), 3)
+        rule = " (in rule mode, api.anthropic.com may also match a DIRECT rule)"
+        self.assertEqual(self.hints("direct-country", "timeout", tun=True, clash=True),
+                         {"likely": "the Clash node in use is too slow or not reachable" + rule,
+                          "fix": "switch Clash to another node"})
+        self.assertEqual(self.hints("direct-country", "timeout", tun=False, clash=True),
+                         {"likely": "your network is slow or blocks direct connections to api.anthropic.com",
+                          "fix": "turn on Clash TUN so this traffic goes through a node, or check the network"})
+        self.assertEqual(self.hints("direct-country", "timeout"),
+                         {"likely": "the network on the way (or the TUN / VPN node it goes through) is slow or blocked",
+                          "fix": "check the TUN / VPN node, or the network"})
+        self.assertEqual(self.hints("proxy-country", "timeout"),
+                         {"likely": "the proxy's upstream server is too slow or not reachable",
+                          "fix": "switch the proxy to another server"})
+        # DNS：只有经 TUN 的那项才提 Clash 的 DNS 设置；经代理那一项由代理解析，开了 Clash 检查也不提。
+        self.assertIn("DNS settings of Clash", self.hints("direct-country", "dns", tun=True, clash=True)["fix"])
+        self.assertNotIn("Clash", self.hints("proxy-country", "dns", clash=True)["fix"])
+        self.assertNotIn("Clash", self.hints("direct-country", "dns", tun=False, clash=True)["fix"])
         country = self.hints("proxy-country", "country", clash=True, country="JP")
         self.assertEqual(country["likely"], "the Clash node in use does not exit in JP")
         self.assertIn("switch to a node in JP (in rule mode, check which rule", country["fix"])

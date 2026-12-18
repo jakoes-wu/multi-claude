@@ -141,7 +141,7 @@ multi-claude: network check failed for account work (strict, US, clash tun): dir
 
 ```text
 multi-claude: Claude Code was not started: network check failed for account work (strict, US, clash tun)
-  failed:    exit country of requests without a proxy (these go through Clash TUN): connection cut off by the other side (SSLEOFError); retried once, failed the same way (10141 ms)
+  failed:    exit country of requests without a proxy (Clash TUN is on): connection cut off by the other side (SSLEOFError); retried once, failed the same way (10141 ms)
   likely:    the Clash node in use is down, or the line to it is dropping connections (in rule mode, api.anthropic.com may also match a DIRECT rule)
   fix:       switch Clash to another node, or wait a minute and try again
   check all: multi-claude netcheck work
@@ -164,7 +164,7 @@ multi-claude: Claude Code was not started: network check failed for account work
 | ---- | ---- |
 | `clash` | `Clash settings` |
 | `proxy-port` | `proxy port` |
-| `direct-country`，tun 为 True | `exit country of requests without a proxy (these go through Clash TUN)` |
+| `direct-country`，tun 为 True | `exit country of requests without a proxy (Clash TUN is on)` |
 | `direct-country`，tun 为 False | `exit country of requests without a proxy (Clash TUN is off)` |
 | `direct-country`，tun 为 None | `exit country of requests without a proxy` |
 | `proxy-country` | `exit country through the proxy` |
@@ -188,7 +188,7 @@ tun 的取得：`run_checks` 建 `state` dict，Clash 步骤调用 `_check_clash
 | reason | 线路 | likely | fix |
 | ---- | ---- | ---- | ---- |
 | `setting` | — | （不出，detail 已写明怎么改） | |
-| `port` | — | has_clash 时 `Clash or the proxy is not running, or it listens on another port`；否则 `the proxy is not running, or it listens on another port` | start it, or correct the proxy shown above: `multi-claude proxy NAME PORT`, or the env block of the account's settings.json |
+| `port` | — | has_clash 时 `Clash or the proxy is not running, it listens on another port, or its host name cannot be resolved`；否则 `the proxy is not running, it listens on another port, or its host name cannot be resolved`（代理主机名解析失败也记 port） | start it, or correct the proxy shown above: `multi-claude proxy NAME PORT`, or the env block of the account's settings.json |
 | `cut` | 经节点 | node is down, or the line to it is dropping connections | switch, or wait a minute and try again |
 | `cut` | 本机网络 | your network dropped the connection | try again; if it keeps failing, check the network |
 | `cut` | 不明 | the connection was dropped on the way (by your network, or by the TUN / VPN node it goes through) | if a TUN / VPN is on, switch its node; otherwise check the network, then try again |
@@ -200,7 +200,7 @@ tun 的取得：`run_checks` 建 `state` dict，Clash 步骤调用 `_check_clash
 | `country` | 不明 | requests without a proxy do not leave from `<C>`: TUN / VPN is off, or uses a node elsewhere | turn on TUN / VPN with a node in `<C>` |
 | `cert` | proxy-country | something on the way replaces HTTPS certificates (a company proxy, security software), or Python cannot find the system CA certificates | if the proxy replaces certificates, set NODE_EXTRA_CA_CERTS (in the terminal or the account's settings.json env) to its CA file; with python.org Python on macOS, run "Install Certificates.command" |
 | `cert` | direct-country | 同上 | with python.org Python on macOS, run "Install Certificates.command" (NODE_EXTRA_CA_CERTS is not used for requests without a proxy) |
-| `dns` | — | api.anthropic.com cannot be resolved: the network is down or DNS is blocked | check the network connection and DNS；has_clash 时写 `… and the DNS settings of Clash` |
+| `dns` | — | api.anthropic.com cannot be resolved: the network is down or DNS is blocked | check the network connection and DNS；不设代理那一项且 tun 为 True 时写 `… and the DNS settings of Clash`（只有它经 TUN 由 Clash 解析） |
 | `proxy` | — | the proxy refused to open the connection | check the proxy shown above and its logs |
 | `answer` | 经节点 | api.anthropic.com gave an unexpected answer (blocked, rate-limited, or answered by something on the way) | switch, or try again later |
 | `answer` | 本机网络 / 不明 | 同上 | try again later |
@@ -224,7 +224,7 @@ NAME 写真实账号名；PORT、ADDRESS 原样写（实际地址已在 failed �
 network check of work: strict, US, clash tun
 ok   Clash settings: mode=rule, tun on; the node itself is not tested (3 ms)
 ok   proxy port: http://127.0.0.1:7901 from HTTPS_PROXY (launcher) reachable (1 ms)
-fail exit country of requests without a proxy (these go through Clash TUN): connection cut off by the other side (SSLEOFError); retried once, failed the same way (10141 ms)
+fail exit country of requests without a proxy (Clash TUN is on): connection cut off by the other side (SSLEOFError); retried once, failed the same way (10141 ms)
        likely: the Clash node in use is down, or the line to it is dropping connections (in rule mode, api.anthropic.com may also match a DIRECT rule)
        fix:    switch Clash to another node, or wait a minute and try again
 fail exit country through the proxy: connection cut off by the other side (SSLEOFError), via http://127.0.0.1:7901 from HTTPS_PROXY (launcher); retried once, failed the same way (10137 ms)
@@ -268,7 +268,7 @@ fail exit country through the proxy: connection cut off by the other side (SSLEO
    - :1033-1040、:1088、:1107、:1117（`netcheck` 输出）；:1204（`skip once`）；:1267-1268（strict 首行与 passed 行）。
 2. 新增 `failure_text` 用例：有 `check all: multi-claude netcheck work`；Clash 通过时 passed 行含 `Clash settings (mode=…; the node itself is not tested)`；Windows 分支（`platform.IS_WINDOWS` 打桩）两行都带 `not recommended`。
 3. 新增：断开类失败两次（类别相同，异常类可能不同）→ detail 只出现一次“connection cut off”、含 `failed the same way`，不含 `UNEXPECTED_EOF`；两次不同 → 含 `first attempt:`。
-4. 新增：tun 三态的项名——开 TUN 检查且 Clash 通过 → `these go through Clash TUN`；只开全局且 TUN 关 → `Clash TUN is off`；没开 Clash 检查 → 不提 TUN；三种都不含 `direct`。诊断模式下 Clash 失败（如模式不符但 TUN 开）→ direct-country 的 tun 为 None。
+4. 新增：tun 三态的项名——开 TUN 检查且 Clash 通过 → `Clash TUN is on`；只开全局且 TUN 关 → `Clash TUN is off`；没开 Clash 检查 → 不提 TUN；三种都不含 `direct`。诊断模式下 Clash 失败（如模式不符但 TUN 开）→ direct-country 的 tun 为 None。
 5. 新增：`hint_lines` 对每个 reason 的输出——setting 为空，其余非空；cut / timeout / country 三档线路措辞不同；has_clash 为假时不出现 `Clash`（tun-off 等 Clash 专属类别除外，它们只在开 Clash 检查时出现）；country 含设定国家；cert 两项 fix 不同。
 6. 新增：各 raise 点给出预期 reason（借现有假服务器用例补断言）：经代理那一项与 proxy port 一项连代理被拒 → port；不设代理那一项直连 trace 被拒 → network；超时 → timeout；断开 → cut；证书 → cert；国家 → country；非 200 / 无 loc → answer；401 → clash-auth；TUN 关 → tun-off；模式 → mode-global / mode-direct；未设置 → clash-unset；控制接口连不上 → clash-unreachable；无代理 → setting。
 7. 不变项：放行 / 拒绝结果、退出码 5、重试次数断言（`connections == 2` 等）保持原值通过；`clash-api auto` 相关用例全过。

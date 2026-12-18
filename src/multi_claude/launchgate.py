@@ -314,8 +314,9 @@ _RULE_NOTE = " (in rule mode, api.anthropic.com may also match a DIRECT rule)"
 
 
 def item_label(item: str, tun: Optional[bool] = None) -> str:
-    """检查项的显示名。不设代理那一项按 tun 三态写：不知道 TUN 状态时只说“不设代理”，
-    不写成 direct——开着 TUN 时这些请求实际经 TUN 进了 Clash。"""
+    """检查项的显示名。不设代理那一项按 tun 三态写：只陈述读到的 TUN 开关，不写成 direct（开着 TUN 时
+    这些请求通常经 TUN 进了 Clash），也不断言一定经 TUN（Clash 的自动路由关着时请求可能不进 TUN）；
+    不知道 TUN 状态时只说“不设代理”。"""
     if item == ITEM_CLASH:
         return "Clash settings"
     if item == ITEM_PORT:
@@ -325,7 +326,7 @@ def item_label(item: str, tun: Optional[bool] = None) -> str:
     if item == ITEM_DIRECT:
         label = "exit country of requests without a proxy"
         if tun is True:
-            return label + " (these go through Clash TUN)"
+            return label + " (Clash TUN is on)"
         if tun is False:
             return label + " (Clash TUN is off)"
         return label
@@ -371,8 +372,10 @@ def hint_lines(result: CheckResult, account: Account) -> List[Tuple[str, str]]:
 
     likely = fix = ""
     if reason == REASON_PORT:
-        likely = ("Clash or the proxy is not running, or it listens on another port" if has_clash
-                  else "the proxy is not running, or it listens on another port")
+        # 代理主机名解析失败（gaierror）也归在这里：detail 已写 DNS lookup failed，likely 一并提到。
+        likely = ("Clash or the proxy is not running, it listens on another port, or its host name cannot be "
+                  "resolved" if has_clash
+                  else "the proxy is not running, it listens on another port, or its host name cannot be resolved")
         fix = ("start it, or correct the proxy shown above: multi-claude proxy {} PORT, "
                "or the env block of the account's settings.json".format(name))
     elif reason == REASON_CUT:
@@ -417,7 +420,8 @@ def hint_lines(result: CheckResult, account: Account) -> List[Tuple[str, str]]:
                    "(NODE_EXTRA_CA_CERTS is not used for requests without a proxy)")
     elif reason == REASON_DNS:
         likely = "{} cannot be resolved: the network is down or DNS is blocked".format(TRACE_HOST)
-        fix = ("check the network connection and the DNS settings of Clash" if has_clash
+        # 只有确实经 TUN 进 Clash 的那项（不设代理且 TUN 开）才由 Clash 的 DNS 解析，才提 Clash 的 DNS 设置。
+        fix = ("check the network connection and the DNS settings of Clash" if result.tun is True
                else "check the network connection and DNS")
     elif reason == REASON_PROXY:
         likely, fix = "the proxy refused to open the connection", "check the proxy shown above and its logs"
