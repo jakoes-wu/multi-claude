@@ -141,6 +141,8 @@ def _retry_once(step):
 
 - `multi-claude netcheck NAME` 每项一行。重试通过时 detail 以 `passed on retry after: <第一次原因>` 结尾，说明这次碰上了线路丢连接。
 - 启动被拒时，stderr 的失败说明里带 `(retried once; first attempt: ...)`。
+
+> 2026-12-18 注记：两次都失败时的写法已改为 `; retried once, failed the same way`（两次失败类别相同）或 `; retried once, first attempt: ...`（类别不同），见 `docs/feature/feature-netgate-readable.md` §5.1.2。
 - 启动通过的 `network check passed ... (N ms)` 行格式不变，N 会包含重试的耗时。
 
 ## 附：修订说明

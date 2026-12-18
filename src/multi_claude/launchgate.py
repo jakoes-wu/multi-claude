@@ -58,28 +58,58 @@ _TRANSIENT_PROXY_STATUS = (502, 503, 504)
 # 3.8/3.9 上 socket.timeout 与 TimeoutError 是两个类，3.10 起才是别名，两个都要接。
 _TIMEOUTS = (socket.timeout, TimeoutError)
 
+# CheckFailure.reason：失败类别，只用来挑选失败提示里的“可能原因 / 怎么修”（hint_lines），
+# 不参与放行与重试判定（那些只看 ok 与 kind）。方案 docs/feature/feature-netgate-readable.md §5.1.1。
+REASON_SETTING = "setting"  # 代理设置本身有问题，消息里已写明怎么改，不另给提示
+REASON_PORT = "port"  # 代理端口连不上（TCP 建连失败）
+REASON_CUT = "cut"  # 连接被对方中途断开，或代理回 502/503/504；与 kind=transient 同一判定
+REASON_TIMEOUT = "timeout"
+REASON_COUNTRY = "country"
+REASON_CERT = "cert"
+REASON_DNS = "dns"
+REASON_PROXY = "proxy"  # 代理拒绝建隧道：407、回包不像 http 代理、其它 CONNECT 状态码
+REASON_ANSWER = "answer"  # trace 回了非 200 或没有 loc
+REASON_NETWORK = "network"  # 其余网络错误，含不设代理那一项直连被拒
+REASON_CLASH_UNSET = "clash-unset"
+REASON_CLASH_UNREACHABLE = "clash-unreachable"
+REASON_CLASH_AUTH = "clash-auth"
+REASON_CLASH_SECRET = "clash-secret"
+REASON_CLASH_BAD = "clash-bad"
+REASON_TUN_OFF = "tun-off"
+REASON_MODE_GLOBAL = "mode-global"
+REASON_MODE_DIRECT = "mode-direct"
+
 
 class CheckResult(NamedTuple):
-    """一项检查的结果；detail 是给人看的说明（失败时含错误分类），不含代理密码与 Clash secret。"""
+    """一项检查的结果；detail 是给人看的说明（失败时含错误分类），不含代理密码与 Clash secret。
+
+    reason：失败时的类别（REASON_*），通过时为空串。
+    tun：只对不设代理那一项有意义——本次 Clash 检查通过时读到的 TUN 开关；没开 Clash 检查或它没通过时为 None
+    （此时不知道不设代理的请求实际走哪，提示里既不能写成“经 TUN”，也不能写成“直连”）。
+    """
 
     item: str
     ok: bool
     detail: str
     elapsed_ms: int
+    reason: str = ""
+    tun: Optional[bool] = None
 
 
 class CheckFailure(Exception):
     """检查项未通过；消息即对外的失败说明。
 
     kind 是失败类别，只有 Clash 接口读取设置（read_clash_state）：unreachable 连不上 / 超时，auth 被拒（401），
-    http 其它非 200，not-clash 回包不像 mihomo，other 其它。启动检查只用消息文字；自动查找（clashfind）
-    按 kind 写每个候选的结果说明，不靠匹配文字。
-    查出口国家（_check_country）另用 transient：连接被对方中途断开，run_checks 会对它重试一次（见 _transient）。
+    http 其它非 200，not-clash 回包不像 mihomo，other 其它。自动查找（clashfind）按 kind 写每个候选的结果说明，
+    不靠匹配文字。查出口国家（_check_country）另用 transient：连接被对方中途断开，run_checks 会对它重试一次
+    （见 _transient）。
+    reason 是给用户看的失败类别（REASON_*），只决定失败提示里的“可能原因 / 怎么修”；改 reason 不影响放行与重试。
     """
 
-    def __init__(self, message: str, kind: str = "other") -> None:
+    def __init__(self, message: str, kind: str = "other", reason: str = "") -> None:
         super().__init__(message)
         self.kind = kind
+        self.reason = reason
 
 
 class _Line(NamedTuple):
@@ -152,12 +182,15 @@ def run_checks(config: Config, account: Account, stop_on_failure: bool) -> List[
                 state["line"] = exc
         value = state["line"]
         if isinstance(value, CheckFailure):
-            raise CheckFailure(str(value))
+            # 每次抛新异常（同一个异常对象不能在两项里各抛一次），类别原样带上，提示才与 proxy-port 一致。
+            raise CheckFailure(str(value), value.kind, value.reason)
         return value
 
+    # Clash 检查全部通过时由 _check_clash 写入 "tun"；不设代理那一项靠它决定提示里怎么说这条线路。
+    clash_state = {}  # type: dict
     steps = []
     if check.clash:
-        steps.append((ITEM_CLASH, lambda: _check_clash(config, check.clash_tun, check.clash_global)))
+        steps.append((ITEM_CLASH, lambda: _check_clash(config, check.clash_tun, check.clash_global, clash_state)))
     if check.level in ("basic", "strict"):
         steps.append((ITEM_PORT, lambda: _check_port(line())))
     if check.level == "strict":
@@ -167,13 +200,16 @@ def run_checks(config: Config, account: Account, stop_on_failure: bool) -> List[
     results = []
     for item, step in steps:
         start = time.monotonic()
+        reason = ""
         try:
             detail = step()
             ok = True
         except CheckFailure as exc:
             detail = str(exc)
             ok = False
-        results.append(CheckResult(item, ok, detail, int((time.monotonic() - start) * 1000)))
+            reason = exc.reason
+        tun = clash_state.get("tun") if item == ITEM_DIRECT else None
+        results.append(CheckResult(item, ok, detail, int((time.monotonic() - start) * 1000), reason, tun))
         if not ok and stop_on_failure:
             break
     return results
@@ -186,7 +222,10 @@ def _retry_once(step: Callable[[], str]) -> str:
     或 TUN 已接下连接后才拨号，拨不通就断开，客户端看到的是握手读到 EOF。重来一次即可通过。
     超时、国家不符、证书错误等不是 transient，立即失败：重试对它们没用，只会让真问题的拒绝晚一倍。
     不等待直接重试：失败来自新建连接偶发丢失，不是对方限流。
-    通过时 detail 末尾带上第一次的原因（`netcheck NAME` 能看到）；两次都失败时说明里带上第一次的原因。
+    通过时 detail 末尾带上第一次的原因（`netcheck NAME` 能看到）。两次都失败时：失败类别（reason）相同只写一句
+    “failed the same way”，不同才带上第一次的原因，免得同一段报错在提示里重复两遍。按类别而不按文字比：
+    同一种断开在两次里可能抛出不同的异常类（Python 3.8 实测一次 SSLZeroReturnError、一次 ConnectionResetError），
+    对用户是同一回事。
     """
     try:
         return step()
@@ -196,7 +235,11 @@ def _retry_once(step: Callable[[], str]) -> str:
         try:
             detail = step()
         except CheckFailure as second:
-            raise CheckFailure("{} (retried once; first attempt: {})".format(second, first), second.kind)
+            if second.reason == first.reason:
+                message = "{}; retried once, failed the same way".format(second)
+            else:
+                message = "{}; retried once, first attempt: {}".format(second, first)
+            raise CheckFailure(message, second.kind, second.reason)
         return "{}; passed on retry after: {}".format(detail, first)
 
 
@@ -234,26 +277,187 @@ def _safe_endpoint_note(config: Config, account: Account) -> str:
 
 
 def failure_text(account: Account, results: List[CheckResult], hint: str, note: str = "") -> str:
-    """拼出检查不通过时给用户看的多行说明：第一行写账号、档位和第一个失败项及原因，
-    之后依次是已通过的项、本次跳过的写法（Windows 给 PowerShell 与 cmd 两种）和关闭检查的命令。
-    results 里至少要有一个失败项。"""
+    """拼出检查不通过时给用户看的多行说明（方案 feature-netgate-readable §5.1.3）。
+
+    第一行直说 Claude Code 没有启动及账号、检查范围；然后是失败项与原因、可能原因与修法（hint_lines）、
+    逐项诊断命令、已通过的项（Clash 一项注明只核了设置）、本次跳过的写法（标“不建议”，Windows 给
+    PowerShell 与 cmd 两种）和关闭检查的命令。首行保留 “network check failed”：README 让用户按它在 stderr 里
+    区分本检查与 Claude Code 自己的退出码 5。results 里至少要有一个失败项。"""
     failed = [result for result in results if not result.ok][0]
-    lines = ["multi-claude: network check failed for account {} ({}): {}: {} ({} ms){}".format(
-        account.name, scope_text(account), failed.item, failed.detail, failed.elapsed_ms, note)]
-    passed = [result.item for result in results if result.ok]
+    lines = ["multi-claude: Claude Code was not started: network check failed for account {} ({}){}".format(
+        account.name, scope_text(account), note)]
+    lines.append("  failed:    {}: {} ({} ms)".format(item_label(failed.item, failed.tun), failed.detail,
+                                                       failed.elapsed_ms))
+    for key, text in hint_lines(failed, account):
+        lines.append("  {:<10} {}".format(key + ":", text))
+    lines.append("  check all: multi-claude netcheck {}".format(account.name))
+    passed = [_passed_label(result) for result in results if result.ok]
     if passed:
-        lines.append("  passed: " + ", ".join(passed))
+        lines.append("  passed:    " + ", ".join(passed))
     if platform.IS_WINDOWS:
-        lines.append("  skip once (PowerShell): try {{ $env:{0}=1; {1} }} finally {{ Remove-Item Env:{0} }}".format(
-            SKIP_ENV, hint))
-        lines.append('  skip once (cmd):        cmd /c "set {}=1&& {}"'.format(SKIP_ENV, hint))
+        lines.append("  skip once (not recommended, PowerShell): try {{ $env:{0}=1; {1} }} finally "
+                     "{{ Remove-Item Env:{0} }}".format(SKIP_ENV, hint))
+        lines.append('  skip once (not recommended, cmd):        cmd /c "set {}=1&& {}"'.format(SKIP_ENV, hint))
     else:
-        lines.append("  skip once: {}=1 {}".format(SKIP_ENV, hint))
+        lines.append("  skip once (not recommended): {}=1 {}".format(SKIP_ENV, hint))
     turn_off = "multi-claude netcheck {} off".format(account.name)
     if account.net_check.clash:
         turn_off += " --clash off"
     lines.append("  turn off:  " + turn_off)
     return "\n".join(lines)
+
+
+# Clash 检查只读控制接口的设置（TUN、模式），不经节点发任何请求；通过不代表节点能用。
+CLASH_NOT_TESTED = "the node itself is not tested"
+# 开着 TUN 时，rule 模式下 api.anthropic.com 也可能命中 DIRECT 规则、从本机直接出去，不经节点。
+_RULE_NOTE = " (in rule mode, api.anthropic.com may also match a DIRECT rule)"
+
+
+def item_label(item: str, tun: Optional[bool] = None) -> str:
+    """检查项的显示名。不设代理那一项按 tun 三态写：只陈述读到的 TUN 开关，不写成 direct（开着 TUN 时
+    这些请求通常经 TUN 进了 Clash），也不断言一定经 TUN（Clash 的自动路由关着时请求可能不进 TUN）；
+    不知道 TUN 状态时只说“不设代理”。"""
+    if item == ITEM_CLASH:
+        return "Clash settings"
+    if item == ITEM_PORT:
+        return "proxy port"
+    if item == ITEM_PROXY:
+        return "exit country through the proxy"
+    if item == ITEM_DIRECT:
+        label = "exit country of requests without a proxy"
+        if tun is True:
+            return label + " (Clash TUN is on)"
+        if tun is False:
+            return label + " (Clash TUN is off)"
+        return label
+    return item
+
+
+def check_detail(result: CheckResult) -> str:
+    """逐项列出时的说明：通过的 Clash 一项补一句“不核节点”，免得与“节点不通”的失败看似矛盾。"""
+    if result.ok and result.item == ITEM_CLASH:
+        return "{}; {}".format(result.detail, CLASH_NOT_TESTED)
+    return result.detail
+
+
+def _passed_label(result: CheckResult) -> str:
+    if result.item == ITEM_CLASH:
+        return "{} ({})".format(item_label(result.item), check_detail(result))
+    return item_label(result.item, result.tun)
+
+
+def hint_lines(result: CheckResult, account: Account) -> List[Tuple[str, str]]:
+    """按失败类别给出 [("likely", 可能原因), ("fix", 怎么修)]；不需要时返回空列表（方案 §5.1.4）。
+
+    这是按类别给的常见情况，不是诊断结论，所以措辞用 likely，并总在后面附逐项诊断命令。
+    只用 result 与账号设置，不读 config，也不联网。断开、超时、国家不符、回包异常按线路分三档：
+    经节点（经代理那一项，或 TUN 开着时不设代理那一项）、本机网络（TUN 关着）、不明（没开 Clash 检查）。
+    “换节点”这类 Clash 专属的说法只在账号开了 Clash 检查时出现：没开时代理不一定是 Clash。
+    """
+    reason = result.reason
+    name = account.name
+    country = account.net_check.country
+    has_clash = account.net_check.clash
+    if result.item == ITEM_PROXY or result.tun is True:
+        path = "node"
+    elif result.tun is False:
+        path = "own"
+    else:
+        path = "unknown"
+    if has_clash:
+        node, switch = "the Clash node in use", "switch Clash to another node"
+    else:
+        node, switch = "the proxy's upstream server", "switch the proxy to another server"
+    rule_note = _RULE_NOTE if result.item == ITEM_DIRECT and result.tun is True else ""
+
+    likely = fix = ""
+    if reason == REASON_PORT:
+        # 代理主机名解析失败（gaierror）也归在这里：detail 已写 DNS lookup failed，likely 一并提到。
+        likely = ("Clash or the proxy is not running, it listens on another port, or its host name cannot be "
+                  "resolved" if has_clash
+                  else "the proxy is not running, it listens on another port, or its host name cannot be resolved")
+        fix = ("start it, or correct the proxy shown above: multi-claude proxy {} PORT, "
+               "or the env block of the account's settings.json".format(name))
+    elif reason == REASON_CUT:
+        likely, fix = {
+            "node": ("{} is down, or the line to it is dropping connections".format(node),
+                     "{}, or wait a minute and try again".format(switch)),
+            "own": ("your network dropped the connection",
+                    "try again; if it keeps failing, check the network"),
+            "unknown": ("the connection was dropped on the way (by your network, or by the TUN / VPN node "
+                        "it goes through)",
+                        "if a TUN / VPN is on, switch its node; otherwise check the network, then try again"),
+        }[path]
+    elif reason == REASON_TIMEOUT:
+        likely, fix = {
+            "node": ("{} is too slow or not reachable".format(node), switch),
+            "own": ("your network is slow or blocks direct connections to {}".format(TRACE_HOST),
+                    "turn on Clash TUN so this traffic goes through a node, or check the network"),
+            "unknown": ("the network on the way (or the TUN / VPN node it goes through) is slow or blocked",
+                        "check the TUN / VPN node, or the network"),
+        }[path]
+    elif reason == REASON_COUNTRY:
+        node_fix = "switch to a node in {}".format(country)
+        if has_clash and result.item == ITEM_PROXY:
+            node_fix += " (in rule mode, check which rule {} matches)".format(TRACE_HOST)
+        likely, fix = {
+            "node": ("{} does not exit in {}".format(node, country), node_fix),
+            "own": ("requests without a proxy leave from your own network, not through a node in {}".format(
+                country), "turn on Clash TUN with a node in {}".format(country)),
+            "unknown": ("requests without a proxy do not leave from {}: TUN / VPN is off, or uses a node "
+                        "elsewhere".format(country), "turn on TUN / VPN with a node in {}".format(country)),
+        }[path]
+    elif reason == REASON_CERT:
+        likely = ("something on the way replaces HTTPS certificates (a company proxy, security software), "
+                  "or Python cannot find the system CA certificates")
+        # NODE_EXTRA_CA_CERTS 只在经代理那一项加载（_tls_context 收到 env 时），不设代理那一项用不上它。
+        if result.item == ITEM_PROXY:
+            fix = ("if the proxy replaces certificates, set NODE_EXTRA_CA_CERTS (in the terminal or the "
+                   "account's settings.json env) to its CA file; with python.org Python on macOS, run "
+                   "\"Install Certificates.command\"")
+        else:
+            fix = ("with python.org Python on macOS, run \"Install Certificates.command\" "
+                   "(NODE_EXTRA_CA_CERTS is not used for requests without a proxy)")
+    elif reason == REASON_DNS:
+        likely = "{} cannot be resolved: the network is down or DNS is blocked".format(TRACE_HOST)
+        # 只有确实经 TUN 进 Clash 的那项（不设代理且 TUN 开）才由 Clash 的 DNS 解析，才提 Clash 的 DNS 设置。
+        fix = ("check the network connection and the DNS settings of Clash" if result.tun is True
+               else "check the network connection and DNS")
+    elif reason == REASON_PROXY:
+        likely, fix = "the proxy refused to open the connection", "check the proxy shown above and its logs"
+    elif reason == REASON_ANSWER:
+        likely = ("{} gave an unexpected answer (blocked, rate-limited, or answered by something on the "
+                  "way)".format(TRACE_HOST))
+        fix = "{}, or try again later".format(switch) if path == "node" else "try again later"
+    elif reason == REASON_NETWORK:
+        likely, fix = "a network error on the way", "check the network, then run the check again"
+    elif reason == REASON_CLASH_UNSET:
+        likely, fix = "no Clash controller is set", "multi-claude clash-api auto"
+    elif reason == REASON_CLASH_UNREACHABLE:
+        likely = "Clash is not running, or its controller moved to another address"
+        fix = "start Clash, then run: multi-claude clash-api auto"
+    elif reason == REASON_CLASH_AUTH:
+        likely = "the controller needs a secret, and the saved one is missing or wrong"
+        fix = "multi-claude clash-api ADDRESS --secret-stdin"
+    elif reason == REASON_CLASH_SECRET:
+        likely = "the saved secret has characters that cannot be sent in a request"
+        fix = "set it again: multi-claude clash-api ADDRESS --secret-stdin"
+    elif reason == REASON_CLASH_BAD:
+        likely = "the saved address does not answer like a Clash / mihomo controller"
+        fix = "multi-claude clash-api auto"
+    elif reason == REASON_TUN_OFF:
+        likely, fix = "TUN mode is off in Clash", "turn on TUN mode in Clash"
+    elif reason == REASON_MODE_GLOBAL:
+        likely, fix = "Clash is not in global mode", "switch Clash to global mode"
+    elif reason == REASON_MODE_DIRECT:
+        likely = "Clash is in direct mode, so TUN passes traffic out without a node"
+        fix = "switch Clash to rule or global mode"
+    if not likely:
+        # setting：消息本身已写明怎么改；未知类别也不编造提示。
+        return []
+    if reason in (REASON_CUT, REASON_TIMEOUT, REASON_COUNTRY):
+        likely += rule_note
+    return [("likely", likely), ("fix", fix)]
 
 
 def _print_stderr(message: str) -> None:
@@ -295,24 +499,24 @@ def _effective_line(config: Config, account: Account) -> _Line:
     if unreadable:
         # 放行判断不能忽略这份设置：它可能把代理改到别处，忽略就可能放过 Claude 实际会走的线路。
         raise CheckFailure("cannot read {} (not valid JSON, or env is not an object); fix it so the check "
-                           "knows which proxy Claude uses".format(path))
+                           "knows which proxy Claude uses".format(path), reason=REASON_SETTING)
     parsed = netcheck.parse_proxy(env, sources)
     if parsed is None:
         raise CheckFailure("no proxy in effect: the proxy setting of {} is {}, and neither the terminal nor {} "
                            "sets HTTPS_PROXY / HTTP_PROXY; set one with `multi-claude proxy {} <port>`".format(
-                               account.name, account.proxy, path, account.name))
+                               account.name, account.proxy, path, account.name), reason=REASON_SETTING)
     if not isinstance(parsed, netcheck.Proxy):
         code, label = parsed
         if code == "unsupported_socks":
             raise CheckFailure("{} is a SOCKS proxy, which Claude Code does not support; use an http proxy".format(
-                label))
+                label), reason=REASON_SETTING)
         raise CheckFailure("{} is not a valid proxy URL and Claude Code will fail to start; "
-                           "use http://host:port".format(label))
+                           "use http://host:port".format(label), reason=REASON_SETTING)
     endpoint = netcheck.custom_endpoint(env)
     if endpoint is None and netcheck.route(parsed, env, TRACE_HOST).proxy is None:
         # Claude 对这个目标实际直连：代理端口通也没用。请求发往别处的账号不判这条：绕过一个它不访问的地址与它无关。
         raise CheckFailure("{} is bypassed by NO_PROXY, so Claude connects directly instead of through {}; "
-                           "remove it from NO_PROXY".format(TRACE_HOST, proxy_label(parsed)))
+                           "remove it from NO_PROXY".format(TRACE_HOST, proxy_label(parsed)), reason=REASON_SETTING)
     return _Line(parsed, env, endpoint)
 
 
@@ -324,7 +528,7 @@ def _check_port(line: _Line) -> str:
     try:
         sock = socket.create_connection((proxy.host, proxy.port), PORT_TIMEOUT_SEC)
     except OSError as exc:
-        raise CheckFailure("{} not reachable: {}".format(proxy_label(proxy), _classify(exc)))
+        raise CheckFailure("{} not reachable: {}".format(proxy_label(proxy), _classify(exc)), reason=REASON_PORT)
     sock.close()
     return "{} reachable".format(proxy_label(proxy))
 
@@ -363,16 +567,16 @@ def _open_via_proxy(proxy: "netcheck.Proxy", host: str, port: int, context: ssl.
     try:
         sock = socket.create_connection((proxy.host, proxy.port), TRACE_TIMEOUT_SEC)
     except OSError as exc:
-        raise CheckFailure("{} not reachable: {}".format(proxy_label(proxy), _classify(exc)))
+        raise CheckFailure("{} not reachable: {}".format(proxy_label(proxy), _classify(exc)), reason=REASON_PORT)
     try:
         failure = netcheck.tunnel(sock, host, port, proxy.authorization)
         if failure is not None:
-            raise CheckFailure(_tunnel_text(failure, proxy), _tunnel_kind(failure))
+            raise CheckFailure(_tunnel_text(failure, proxy), _tunnel_kind(failure), _tunnel_reason(failure))
         try:
             return context.wrap_socket(sock, server_hostname=host)
         except OSError as exc:
-            raise CheckFailure("{} (via {}): {}".format(TRACE_PATH, proxy_label(proxy), _classify(exc)),
-                               _failure_kind(exc))
+            raise CheckFailure("{}, via {}".format(_classify(exc), proxy_label(proxy)), _failure_kind(exc),
+                               _reason_of(exc))
     except BaseException:
         sock.close()
         raise
@@ -401,19 +605,33 @@ def _tunnel_kind(failure: Tuple[str, Optional[int]]) -> str:
     return "other"
 
 
+def _tunnel_reason(failure: Tuple[str, Optional[int]]) -> str:
+    """CONNECT 失败的提示类别：与 _tunnel_kind 的 transient 判定一致的算“连接被断”，代理连上游超时算超时，
+    其余（407、回包不像 http 代理、403 等状态码）算代理拒绝。"""
+    if _tunnel_kind(failure) == KIND_TRANSIENT:
+        return REASON_CUT
+    if failure[0] == "proxy_upstream_timeout":
+        return REASON_TIMEOUT
+    return REASON_PROXY
+
+
 def _check_country(proxy: Optional["netcheck.Proxy"], env: Optional[dict], country: str) -> str:
-    """访问 trace 地址，要求 loc 等于 country。proxy 为 None 时直连（不读任何代理设置）。"""
+    """访问 trace 地址，要求 loc 等于 country。proxy 为 None 时不设代理（不读任何代理设置）。
+
+    说明文字不写 “direct”：开着 Clash TUN 时不设代理的请求实际经 TUN 进了 Clash，项名（item_label）
+    已说明是哪种请求；经代理时在末尾加 “, via <代理>”。
+    """
     host, port = _trace_target()
     context = _tls_context(env)
     if proxy is None:
-        via = "direct"
+        via = ""
         conn = http.client.HTTPSConnection(host, port, timeout=TRACE_TIMEOUT_SEC, context=context)
     else:
-        via = "via " + proxy_label(proxy)
+        via = ", via " + proxy_label(proxy)
         if proxy.scheme != "http":
             # https:// 代理要 TLS 套 TLS，标准库做不到。
             raise CheckFailure("{}: {} proxies are not supported by the strict check; use an http:// proxy".format(
-                proxy_label(proxy), proxy.scheme))
+                proxy_label(proxy), proxy.scheme), reason=REASON_SETTING)
         conn = _TunnelHTTPSConnection(host, port, _open_via_proxy(proxy, host, port, context))
     try:
         try:
@@ -422,17 +640,17 @@ def _check_country(proxy: Optional["netcheck.Proxy"], env: Optional[dict], count
             response = conn.getresponse()
             body = response.read(MAX_RESPONSE_BYTES)
         except (OSError, http.client.HTTPException) as exc:
-            raise CheckFailure("{} ({}): {}".format(TRACE_PATH, via, _classify(exc)), _failure_kind(exc))
+            raise CheckFailure("{}{}".format(_classify(exc), via), _failure_kind(exc), _reason_of(exc))
     finally:
         conn.close()
     if response.status != 200:
-        raise CheckFailure("{} ({}) returned HTTP {}".format(TRACE_PATH, via, response.status))
+        raise CheckFailure("{} returned HTTP {}{}".format(TRACE_HOST, response.status, via), reason=REASON_ANSWER)
     loc = parse_loc(body)
     if loc is None:
-        raise CheckFailure("{} ({}) has no loc= line".format(TRACE_PATH, via))
+        raise CheckFailure("{} answered without a loc= line{}".format(TRACE_HOST, via), reason=REASON_ANSWER)
     if loc.upper() != country.upper():
-        raise CheckFailure("loc is {}, expected {} ({})".format(loc, country, via))
-    return "loc={} ({})".format(loc, via)
+        raise CheckFailure("exits in {}, expected {}{}".format(loc, country, via), reason=REASON_COUNTRY)
+    return "loc={}{}".format(loc, via)
 
 
 def parse_loc(body: bytes) -> Optional[str]:
@@ -467,43 +685,70 @@ def _failure_kind(exc: BaseException) -> str:
 
 
 def _classify(exc: BaseException) -> str:
-    """把底层异常转成带分类的说明；子类在前，ssl / timeout 都是 OSError 的子类。"""
+    """把底层异常转成一句短说明，只带异常类名，不带 Python / OpenSSL 的原始报错（太长、对用户没用）。
+
+    子类在前：ssl / timeout 都是 OSError 的子类；SSLEOFError、SSLZeroReturnError 是 SSLError 的子类，
+    “连接被断”分支必须在证书之后、其它 SSLError 之前，否则会被写成 TLS error。
+    证书错误保留 OpenSSL 的 verify_message（如 self-signed certificate in certificate chain），它短且有用。
+    """
     if isinstance(exc, socket.gaierror):
-        return "DNS lookup failed ({})".format(exc)
+        return "DNS lookup failed (gaierror)"
     if isinstance(exc, ssl.SSLCertVerificationError):
-        return ("TLS certificate verification failed ({}); Python may not find the system CA "
-                "certificates".format(exc.verify_message or exc))
+        return "TLS certificate not trusted ({})".format(exc.verify_message or exc.__class__.__name__)
+    if _transient(exc):
+        return "connection cut off by the other side ({})".format(exc.__class__.__name__)
     if isinstance(exc, ssl.SSLError):
-        return "TLS error ({})".format(exc)
+        return "TLS error ({})".format(exc.__class__.__name__)
     if isinstance(exc, _TIMEOUTS):
         return "timed out"
     if isinstance(exc, ConnectionRefusedError):
         return "connection refused"
     if isinstance(exc, http.client.HTTPException):
         return "bad HTTP response ({})".format(exc.__class__.__name__)
-    return "{} ({})".format(exc.__class__.__name__, exc)
+    strerror = getattr(exc, "strerror", None)
+    if strerror:
+        return "{} ({})".format(strerror, exc.__class__.__name__)
+    return exc.__class__.__name__
+
+
+def _reason_of(exc: BaseException) -> str:
+    """底层异常对应的提示类别，判断顺序与 _classify 一致。
+    两处 TCP 连代理（_check_port、_open_via_proxy 建连）不走这里，直接记 REASON_PORT。"""
+    if isinstance(exc, socket.gaierror):
+        return REASON_DNS
+    if isinstance(exc, ssl.SSLCertVerificationError):
+        return REASON_CERT
+    if _transient(exc):
+        return REASON_CUT
+    if isinstance(exc, _TIMEOUTS):
+        return REASON_TIMEOUT
+    return REASON_NETWORK
 
 
 # ---------------------------------------------------------------- Clash / mihomo
 
 
-def _check_clash(config: Config, need_tun: bool, need_global: bool) -> str:
+def _check_clash(config: Config, need_tun: bool, need_global: bool, state: Optional[dict] = None) -> str:
     """按账号开启的两项判定 Clash 状态。只读，不修改 Clash 的任何设置。
 
     need_global：mode 必须是 global。need_tun：tun.enable 必须为真；只要求 TUN 时还要拒绝 direct 模式——
     direct 下 TUN 接住的流量照样直连出去，等于没开代理。只要求全局时不看 TUN（设置时已提醒其局限）。
+    state：传入时，全部判定通过后写入 state["tun"]（读到的 TUN 开关），供不设代理那一项的提示用。
+    失败路径故意不写：诊断模式下 Clash 失败后仍会接着查国家，这时 TUN 状态不作数，提示按“不明”写。
     """
     api = config.clash_api
     if api is None:
-        raise CheckFailure("Clash controller is not set; run `multi-claude clash-api auto` or "
-                           "`multi-claude clash-api ADDRESS`")
+        raise CheckFailure("Clash controller is not set", reason=REASON_CLASH_UNSET)
     mode, tun_on = read_clash_state(api.address, api.secret)
     if need_global and mode != "global":
-        raise CheckFailure("Clash mode is {}, expected global".format(mode))
+        raise CheckFailure("Clash mode is {}, expected global".format(mode), reason=REASON_MODE_GLOBAL)
     if need_tun and not tun_on:
-        raise CheckFailure("Clash TUN is off")
+        raise CheckFailure("Clash TUN is off", reason=REASON_TUN_OFF)
     if need_tun and not need_global and mode == "direct":
-        raise CheckFailure("Clash mode is direct; TUN would pass traffic through without the proxy")
+        raise CheckFailure("Clash mode is direct; TUN would pass traffic through without the proxy",
+                           reason=REASON_MODE_DIRECT)
+    if state is not None:
+        state["tun"] = tun_on
     return "mode={}, tun {}".format(mode, "on" if tun_on else "off")
 
 
@@ -511,26 +756,28 @@ def read_clash_state(address: str, secret: str) -> Tuple[str, bool]:
     """GET /configs，返回 (mode 小写, tun.enable 是否为真)（mihomo v1.19.32 hub/route/configs.go）。
 
     TUN 启动失败时 mihomo 会把 tun.enable 写回 false（listener/listener.go），所以它反映的是实际状态。
-    失败抛 CheckFailure 并按类别设 kind；启动检查与 `clash-api auto` 的候选验证共用这一个读法。
+    失败抛 CheckFailure 并按类别设 kind（clash-api auto 用）与 reason（启动提示用）；启动检查与
+    `clash-api auto` 的候选验证共用这一个读法。修复命令写在启动提示的 fix 行，不放进消息。
     """
     try:
         status, body = _clash_get(address, secret)
     except CheckFailure as exc:
         # _pipe_get 自己抛的（管道超时等）都属于连不上。
-        raise CheckFailure(str(exc), "unreachable")
+        raise CheckFailure(str(exc), "unreachable", REASON_CLASH_UNREACHABLE)
     except (OSError, http.client.HTTPException) as exc:
-        raise CheckFailure("Clash controller {}: {}".format(address, _classify(exc)), "unreachable")
+        raise CheckFailure("Clash controller {}: {}".format(address, _classify(exc)), "unreachable",
+                           REASON_CLASH_UNREACHABLE)
     except UnicodeError:
         # http.client 按 latin-1 编码请求头，secret 含中文等字符时在发送前就抛 UnicodeEncodeError；
         # 自动查找会从别人写的配置文件里读到这种 secret，不兜住会带 traceback 退出、后面的候选也不再试。
         # 说明里不带 secret 原文。
         raise CheckFailure("Clash controller {}: the secret has characters that cannot be sent in an HTTP "
-                           "header".format(address), "other")
+                           "header".format(address), "other", REASON_CLASH_SECRET)
     if status == 401:
-        raise CheckFailure("Clash controller {} rejected the request (401): secret missing or wrong; "
-                           "set it with `multi-claude clash-api ADDRESS --secret-stdin`".format(address), "auth")
+        raise CheckFailure("Clash controller {} rejected the request (401)".format(address), "auth",
+                           REASON_CLASH_AUTH)
     if status != 200:
-        raise CheckFailure("Clash controller {} returned HTTP {}".format(address, status), "http")
+        raise CheckFailure("Clash controller {} returned HTTP {}".format(address, status), "http", REASON_CLASH_BAD)
     try:
         data = json.loads(body.decode("utf-8"))
     except ValueError:
@@ -539,7 +786,7 @@ def read_clash_state(address: str, secret: str) -> Tuple[str, bool]:
     tun = data.get("tun") if isinstance(data, dict) else None
     if not isinstance(mode, str) or not isinstance(tun, dict) or "enable" not in tun:
         raise CheckFailure("Clash controller {} gave an unexpected response (no mode / tun.enable); "
-                           "is it a Clash / mihomo controller?".format(address), "not-clash")
+                           "is it a Clash / mihomo controller?".format(address), "not-clash", REASON_CLASH_BAD)
     return mode.lower(), tun.get("enable") is True
 
 
@@ -635,5 +882,6 @@ def _pipe_get(path: str, headers: dict) -> Tuple[int, bytes]:
         error = outcome["error"]
         if isinstance(error, (OSError, http.client.HTTPException)):
             raise error
-        raise CheckFailure("Clash controller {}: {}".format(path, error))
+        # 只写类名：原始异常文字可能很长，且“原始报错只留类名”（方案 §5.1.2）。
+        raise CheckFailure("Clash controller {}: {}".format(path, error.__class__.__name__))
     return outcome["result"]
