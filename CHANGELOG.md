@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- When the pre-launch network check refuses a launch, the message is easier to read: the first line says that
+  Claude Code was not started; the failed check has a plain name (for example "exit country through the proxy"
+  instead of `proxy-country`) and a short reason that keeps only the exception class name; a "likely" and a "fix"
+  line follow for each kind of network or Clash failure (connection cut off, timeout, wrong country, certificate,
+  DNS, proxy port, Clash controller, TUN off, wrong mode; a proxy setting error already says what to change); a
+  "check all" line points to `multi-claude netcheck NAME`. The request made without a proxy is no longer called
+  "direct" (with Clash TUN on it goes through TUN), a retry that failed the same way is written once, the passed
+  Clash check says the node itself is not tested, and "skip once" is marked "not recommended". `multi-claude
+  netcheck NAME` uses the same names and prints the likely cause and fix under each failed check. The pass/refuse
+  decision, the order of checks, the retry rule and exit code 5 are unchanged.
+
 ## [0.22.1] - 2026-12-13
 
 ### Changed

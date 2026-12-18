@@ -219,7 +219,7 @@ Off by default, set per account. When it is on, `claude-<name>`, `claude-auto`, 
 | Setting | Checks |
 | ---- | ---- |
 | `multi-claude netcheck NAME basic` | The proxy Claude Code will use accepts a TCP connection (3 s timeout). |
-| `multi-claude netcheck NAME strict [--country CC]` | The port, then `https://api.anthropic.com/cdn-cgi/trace` fetched directly (no proxy) and through the proxy: both must report `loc` equal to `CC` (default `US`). If the connection is cut off midway or the proxy answers 502/503/504, the request is tried once more (timeouts are not retried). Only `http://` proxies are supported here. |
+| `multi-claude netcheck NAME strict [--country CC]` | The port, then `https://api.anthropic.com/cdn-cgi/trace` fetched without a proxy (with Clash TUN on, that request goes through TUN) and through the proxy: both must report `loc` equal to `CC` (default `US`). If the connection is cut off midway or the proxy answers 502/503/504, the request is tried once more (timeouts are not retried). Only `http://` proxies are supported here. |
 | `multi-claude netcheck NAME --clash-tun on` | Clash / mihomo has TUN on and is not in `direct` mode, read from `GET /configs` of its external controller. Independent of the level. |
 | `multi-claude netcheck NAME --clash-global on` | Clash / mihomo is in global mode. Without `--clash-tun on` it only covers traffic sent to the proxy port, so a warning is printed. |
 | `multi-claude netcheck NAME --clash on` | Both Clash checks (shorthand for the two above; `--clash off` turns both off). |
@@ -237,7 +237,20 @@ multi-claude clash-api 127.0.0.1:9097 --secret-stdin < secret.txt   # or set it 
 
 `clash-api` takes `HOST:PORT`, `unix:/PATH` (macOS, Linux) or `\\.\pipe\NAME` (Windows); the secret is read from standard input only and is stored in the configuration file. `clash-api auto` reads the controller from the arguments of running Clash / mihomo processes and their configuration files (and Clash Verge's `config.yaml` on macOS and Windows), tries each one with `GET /configs`, and saves the first that answers; it only uses addresses on this machine. Turning a Clash check on while no controller is set runs the same search. `clash_api` is a setting of this machine: `apply -f` ignores it in the file.
 
-A launch that passes prints one line to stderr, `multi-claude: network check passed for account work (strict, US; 812 ms)`; a failed one names the check that failed and how to skip it once: `MULTI_CLAUDE_SKIP_NETCHECK=1 claude-work` (PowerShell: `try { $env:MULTI_CLAUDE_SKIP_NETCHECK=1; claude-work } finally { Remove-Item Env:MULTI_CLAUDE_SKIP_NETCHECK }`). Only the value `1` skips. The variable is removed before Claude Code starts, so a session started from inside Claude Code is checked again; `multi-claude env` refuses to set it.
+A launch that passes prints one line to stderr, `multi-claude: network check passed for account work (strict, US; 812 ms)`. A failed one says that Claude Code was not started, names the check that failed and why, gives the likely cause and a fix for that kind of failure, and then lists the command that runs every check (`multi-claude netcheck NAME`, which prints the same causes and fixes under each failed check), the checks that passed, how to skip the check once and how to turn it off:
+
+```text
+multi-claude: Claude Code was not started: network check failed for account work (strict, US, clash tun)
+  failed:    exit country of requests without a proxy (these go through Clash TUN): connection cut off by the other side (SSLEOFError); retried once, failed the same way (10141 ms)
+  likely:    the Clash node in use is down, or the line to it is dropping connections (in rule mode, api.anthropic.com may also match a DIRECT rule)
+  fix:       switch Clash to another node, or wait a minute and try again
+  check all: multi-claude netcheck work
+  passed:    Clash settings (mode=rule, tun on; the node itself is not tested), proxy port
+  skip once (not recommended): MULTI_CLAUDE_SKIP_NETCHECK=1 claude-work
+  turn off:  multi-claude netcheck work off --clash off
+```
+
+"The node itself is not tested": the Clash check only reads Clash's settings (TUN, mode) from its controller, so it can pass while the node is down. Skipping once is not recommended, since nothing then confirms that Claude Code goes out through the line you expect; if you must, run `MULTI_CLAUDE_SKIP_NETCHECK=1 claude-work` (PowerShell: `try { $env:MULTI_CLAUDE_SKIP_NETCHECK=1; claude-work } finally { Remove-Item Env:MULTI_CLAUDE_SKIP_NETCHECK }`). Only the value `1` skips. The variable is removed before Claude Code starts, so a session started from inside Claude Code is checked again; `multi-claude env` refuses to set it.
 
 Limits:
 

@@ -210,7 +210,7 @@ SOCKS 地址一律拒绝：[Claude Code 不支持 SOCKS 代理](https://code.cla
 | 设置 | 检查内容 |
 | ---- | ---- |
 | `multi-claude netcheck 名称 basic` | Claude Code 将要使用的代理端口能建立 TCP 连接（超时 3 秒）。 |
-| `multi-claude netcheck 名称 strict [--country 国家代码]` | 先查端口，再分别直连（不走代理）和经代理请求 `https://api.anthropic.com/cdn-cgi/trace`：两次的 `loc` 都必须等于指定国家（默认 `US`）。连接中途被断开或代理回 502/503/504 时再试一次（超时不重试）。这一档只支持 `http://` 代理。 |
+| `multi-claude netcheck 名称 strict [--country 国家代码]` | 先查端口，再分别不设代理（开着 Clash TUN 时这次请求经 TUN 出去）和经代理请求 `https://api.anthropic.com/cdn-cgi/trace`：两次的 `loc` 都必须等于指定国家（默认 `US`）。连接中途被断开或代理回 502/503/504 时再试一次（超时不重试）。这一档只支持 `http://` 代理。 |
 | `multi-claude netcheck 名称 --clash-tun on` | Clash / mihomo 开着 TUN 且不在 `direct` 模式，经其外部控制接口的 `GET /configs` 读取。与档位无关。 |
 | `multi-claude netcheck 名称 --clash-global on` | Clash / mihomo 处于全局模式。不同时开 `--clash-tun on` 时只能管住发往代理端口的流量，会打印警告。 |
 | `multi-claude netcheck 名称 --clash on` | 两项 Clash 检查一起开（上面两项的简写；`--clash off` 两项都关）。 |
@@ -228,7 +228,20 @@ multi-claude clash-api 127.0.0.1:9097 --secret-stdin < secret.txt   # 或手动�
 
 `clash-api` 接受 `主机:端口`、`unix:/路径`（macOS、Linux）或 `\\.\pipe\名称`（Windows）；secret 只从标准输入读取，保存在配置文件里。`clash-api auto` 从正在运行的 Clash / mihomo 进程的启动参数及其配置文件（macOS 与 Windows 上还有 Clash Verge 的 `config.yaml`）里找控制接口，逐个用 `GET /configs` 试，保存第一个能应答的；只采用本机地址。开启 Clash 检查而还没设置接口时，会自动做同样的查找。`clash_api` 是本机设置，`apply -f` 会忽略文件里的这一项。
 
-通过时向 stderr 打印一行，如 `multi-claude: network check passed for account work (strict, US; 812 ms)`；不通过时说明哪一项失败，以及本次跳过的写法：`MULTI_CLAUDE_SKIP_NETCHECK=1 claude-work`（PowerShell：`try { $env:MULTI_CLAUDE_SKIP_NETCHECK=1; claude-work } finally { Remove-Item Env:MULTI_CLAUDE_SKIP_NETCHECK }`）。只有值为 `1` 才跳过。启动 Claude Code 前这个变量会被删掉，所以在 Claude Code 里再启动的会话照样检查；`multi-claude env` 不允许设置它。
+通过时向 stderr 打印一行，如 `multi-claude: network check passed for account work (strict, US; 812 ms)`。不通过时（提示为英文）先说明 Claude Code 没有启动，再写哪一项失败、原因、这类失败的可能原因与修法，然后列出逐项检查的命令（`multi-claude netcheck 名称`，每个失败项下同样列出可能原因与修法）、已通过的项、本次跳过的写法和关闭检查的命令：
+
+```text
+multi-claude: Claude Code was not started: network check failed for account work (strict, US, clash tun)
+  failed:    exit country of requests without a proxy (these go through Clash TUN): connection cut off by the other side (SSLEOFError); retried once, failed the same way (10141 ms)
+  likely:    the Clash node in use is down, or the line to it is dropping connections (in rule mode, api.anthropic.com may also match a DIRECT rule)
+  fix:       switch Clash to another node, or wait a minute and try again
+  check all: multi-claude netcheck work
+  passed:    Clash settings (mode=rule, tun on; the node itself is not tested), proxy port
+  skip once (not recommended): MULTI_CLAUDE_SKIP_NETCHECK=1 claude-work
+  turn off:  multi-claude netcheck work off --clash off
+```
+
+“the node itself is not tested”的意思是：Clash 一项只从控制接口读 Clash 的设置（TUN、模式），节点不通时它照样通过。不建议跳过检查：跳过后，没有任何东西确认 Claude Code 走的是你预期的线路；确需跳过时运行 `MULTI_CLAUDE_SKIP_NETCHECK=1 claude-work`（PowerShell：`try { $env:MULTI_CLAUDE_SKIP_NETCHECK=1; claude-work } finally { Remove-Item Env:MULTI_CLAUDE_SKIP_NETCHECK }`）。只有值为 `1` 才跳过。启动 Claude Code 前这个变量会被删掉，所以在 Claude Code 里再启动的会话照样检查；`multi-claude env` 不允许设置它。
 
 局限：
 

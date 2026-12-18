@@ -446,8 +446,8 @@ class ChecksTest(unittest.TestCase):
         found = self.by_item(self.results(proxy.url, "strict"))
         self.assertEqual(sorted(found), ["direct-country", "proxy-country", "proxy-port"])
         self.assertTrue(all(result.ok for result in found.values()), found)
-        self.assertEqual(found["direct-country"].detail, "loc=US (direct)")
-        self.assertIn("loc=US (via http://127.0.0.1:{}".format(proxy.port), found["proxy-country"].detail)
+        self.assertEqual(found["direct-country"].detail, "loc=US")
+        self.assertIn("loc=US, via http://127.0.0.1:{}".format(proxy.port), found["proxy-country"].detail)
         self.assertEqual(proxy.server.targets, [self.trace.hook])
         self.trace.httpd.loc = "jp"
         found = self.by_item(self.results(proxy.url, "strict", country="jp"))
@@ -462,7 +462,8 @@ class ChecksTest(unittest.TestCase):
         found = self.by_item(self.results(proxy.url, "strict"))
         self.assertTrue(found["direct-country"].ok, found)
         self.assertFalse(found["proxy-country"].ok)
-        self.assertIn("loc is JP, expected US", found["proxy-country"].detail)
+        self.assertIn("exits in JP, expected US, via", found["proxy-country"].detail)
+        self.assertEqual(found["proxy-country"].reason, launchgate.REASON_COUNTRY)
         self.assertEqual(other.count, 1)
 
     def test_strict_direct_country_and_trace_errors(self):
@@ -470,19 +471,23 @@ class ChecksTest(unittest.TestCase):
         proxy = self.proxy()
         self.trace.httpd.loc = "SG"
         found = self.by_item(self.results(proxy.url, "strict"))
-        self.assertIn("loc is SG, expected US (direct)", found["direct-country"].detail)
+        self.assertEqual(found["direct-country"].detail, "exits in SG, expected US")
+        self.assertEqual(found["direct-country"].reason, launchgate.REASON_COUNTRY)
         self.trace.httpd.loc = None
         found = self.by_item(self.results(proxy.url, "strict"))
-        self.assertIn("has no loc= line", found["direct-country"].detail)
+        self.assertIn("answered without a loc= line", found["direct-country"].detail)
+        self.assertEqual(found["direct-country"].reason, launchgate.REASON_ANSWER)
         self.trace.httpd.status = 500
         found = self.by_item(self.results(proxy.url, "strict"))
         self.assertIn("returned HTTP 500", found["direct-country"].detail)
+        self.assertEqual(found["direct-country"].reason, launchgate.REASON_ANSWER)
         self.trace.httpd.status = 200
         self.trace.httpd.loc = "US"
         del os.environ[launchgate.TEST_CA_ENV]
         found = self.by_item(self.results(proxy.url, "strict"))
         self.assertFalse(found["direct-country"].ok)
-        self.assertIn("TLS certificate verification failed", found["direct-country"].detail)
+        self.assertIn("TLS certificate not trusted", found["direct-country"].detail)
+        self.assertEqual(found["direct-country"].reason, launchgate.REASON_CERT)
 
     def test_strict_proxy_replies(self):
         """R-B3：代理 407 → 说明要用户名密码、不重试；502 → 说明 CONNECT 状态，属代理连上游失败，重试一次。"""
@@ -498,6 +503,8 @@ class ChecksTest(unittest.TestCase):
                 self.assertIn(fragment, found["proxy-country"].detail)
                 self.assertEqual(len(proxy.server.targets), connects)
                 self.assertEqual("retried once" in found["proxy-country"].detail, connects == 2)
+                self.assertEqual(found["proxy-country"].reason,
+                                 launchgate.REASON_PROXY if status == 407 else launchgate.REASON_CUT)
 
     # 查国家时连接被对方中途断开：重试一次（docs/feature/feature-netgate-retry.md §8）。
     # 直连用例设 strict、不配代理：proxy-country 因没有代理而失败、不连 trace，connections 只来自直连。
@@ -513,7 +520,8 @@ class ChecksTest(unittest.TestCase):
                 self.trace.httpd.faults = [fault]
                 result = self.direct_only()
                 self.assertTrue(result.ok, result)
-                self.assertTrue(result.detail.startswith("loc=US (direct); passed on retry after: "), result.detail)
+                self.assertTrue(result.detail.startswith("loc=US; passed on retry after: connection cut off by the "
+                                                          "other side ("), result.detail)
                 self.assertEqual(self.trace.connections, 2)
 
     def test_retry_via_proxy_after_drop(self):
@@ -535,7 +543,13 @@ class ChecksTest(unittest.TestCase):
         self.trace.httpd.faults = ["drop", "drop"]
         result = self.direct_only()
         self.assertFalse(result.ok)
-        self.assertIn("(retried once; first attempt: ", result.detail)
+        # 两次说明相同：只写一句“同样失败”，异常类名只出现一次，不带 OpenSSL 原文。
+        self.assertIn("; retried once, failed the same way", result.detail)
+        self.assertNotIn("first attempt", result.detail)
+        self.assertEqual(result.detail.count("connection cut off by the other side"), 1, result.detail)
+        self.assertNotIn("UNEXPECTED_EOF", result.detail)
+        self.assertNotIn("_ssl.c", result.detail)
+        self.assertEqual(result.reason, launchgate.REASON_CUT)
         self.assertEqual(self.trace.connections, 2)
 
     def test_no_retry_for_country_or_certificate(self):
@@ -543,7 +557,7 @@ class ChecksTest(unittest.TestCase):
         self.trace.httpd.loc = "SG"
         result = self.direct_only()
         self.assertFalse(result.ok)
-        self.assertIn("loc is SG", result.detail)
+        self.assertIn("exits in SG", result.detail)
         self.assertNotIn("retried", result.detail)
         self.assertEqual(self.trace.connections, 1)
         self.trace.httpd.loc = "US"
@@ -551,7 +565,7 @@ class ChecksTest(unittest.TestCase):
         del os.environ[launchgate.TEST_CA_ENV]
         result = self.direct_only()
         self.assertFalse(result.ok)
-        self.assertIn("TLS certificate verification failed", result.detail)
+        self.assertIn("TLS certificate not trusted", result.detail)
         self.assertNotIn("retried", result.detail)
         self.assertEqual(self.trace.connections, 1)
 
@@ -562,6 +576,8 @@ class ChecksTest(unittest.TestCase):
             found = self.by_item(self.results(dead, "strict"))
         self.assertFalse(found["proxy-country"].ok)
         self.assertNotIn("retried", found["proxy-country"].detail)
+        self.assertEqual(found["proxy-country"].reason, launchgate.REASON_PORT)
+        self.assertEqual(found["proxy-port"].reason, launchgate.REASON_PORT)
         self.assertEqual(opener.call_count, 1)
 
     def test_no_retry_on_timeout(self):
@@ -572,6 +588,7 @@ class ChecksTest(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("timed out", result.detail)
         self.assertNotIn("retried", result.detail)
+        self.assertEqual(result.reason, launchgate.REASON_TIMEOUT)
         self.assertEqual(self.trace.connections, 1)
 
     def test_transient_classification(self):
@@ -649,13 +666,21 @@ class ChecksTest(unittest.TestCase):
                 self.assertEqual(result.ok, ok, result.detail)
         mihomo.server.payload = {"mode": "rule", "tun": {"enable": True}}
         self.assertEqual(self.clash_result(mihomo, clash_tun=True, clash_global=False).detail, "mode=rule, tun on")
-        self.assertIn("mode is rule, expected global", self.clash_result(mihomo).detail)
+        result = self.clash_result(mihomo)
+        self.assertIn("mode is rule, expected global", result.detail)
+        self.assertEqual(result.reason, launchgate.REASON_MODE_GLOBAL)
         mihomo.server.payload = {"mode": "global", "tun": {"enable": False}}
-        self.assertIn("TUN is off", self.clash_result(mihomo).detail)
+        result = self.clash_result(mihomo)
+        self.assertIn("TUN is off", result.detail)
+        self.assertEqual(result.reason, launchgate.REASON_TUN_OFF)
         mihomo.server.payload = {"mode": "direct", "tun": {"enable": True}}
-        self.assertIn("mode is direct", self.clash_result(mihomo, clash_tun=True, clash_global=False).detail)
+        result = self.clash_result(mihomo, clash_tun=True, clash_global=False)
+        self.assertIn("mode is direct", result.detail)
+        self.assertEqual(result.reason, launchgate.REASON_MODE_DIRECT)
         mihomo.server.payload = {"hello": 1}
-        self.assertIn("unexpected response", self.clash_result(mihomo).detail)
+        result = self.clash_result(mihomo)
+        self.assertIn("unexpected response", result.detail)
+        self.assertEqual(result.reason, launchgate.REASON_CLASH_BAD)
 
     def test_clash_secret_401(self):
         """R-B4：secret 对 → 过；错或缺 → 401 说明，不回显 secret。"""
@@ -666,15 +691,22 @@ class ChecksTest(unittest.TestCase):
         result = self.clash_result(mihomo, "badvalue")
         self.assertIn("rejected the request (401)", result.detail)
         self.assertNotIn("badvalue", result.detail)
-        self.assertIn("--secret-stdin", self.clash_result(mihomo).detail)
+        result = self.clash_result(mihomo)
+        self.assertEqual(result.reason, launchgate.REASON_CLASH_AUTH)
+        # 修复命令移到提示的 fix 行（hint_lines），不在 detail 里。
+        _, account = self.config(clash_tun=True)
+        self.assertIn("--secret-stdin", dict(launchgate.hint_lines(result, account))["fix"])
 
     def test_clash_not_set_or_down(self):
         """R-B4：未设接口 → 提示 clash-api auto；接口连不上 → connection refused。"""
         (result,) = self.results(clash_tun=True)
         self.assertFalse(result.ok)
-        self.assertIn("multi-claude clash-api auto", result.detail)
+        self.assertEqual(result.reason, launchgate.REASON_CLASH_UNSET)
+        _, account = self.config(clash_tun=True)
+        self.assertIn("multi-claude clash-api auto", dict(launchgate.hint_lines(result, account))["fix"])
         result = self.clash_result(type("Down", (), {"address": "127.0.0.1:{}".format(closed_port())})())
         self.assertIn("connection refused", result.detail)
+        self.assertEqual(result.reason, launchgate.REASON_CLASH_UNREACHABLE)
 
     def test_clash_legacy_field(self):
         """R-B4：旧字段 "clash": true 读作两项都开，rule 模式下按全局要求失败。"""
@@ -704,23 +736,202 @@ class ChecksTest(unittest.TestCase):
             _, account = self.config("http://127.0.0.1:1", level, clash_tun=tun, clash_global=global_)
             self.assertEqual(launchgate.scope_text(account), expected)
         _, account = self.config("http://127.0.0.1:1", "basic")
-        results = [launchgate.CheckResult("proxy-port", False, "x not reachable", 3)]
+        results = [launchgate.CheckResult("proxy-port", False, "x not reachable", 3, launchgate.REASON_PORT)]
         text = launchgate.failure_text(account, results, "claude-work", "; note")
         lines = text.split("\n")
-        self.assertEqual(lines[0], "multi-claude: network check failed for account work (basic): proxy-port: "
-                                   "x not reachable (3 ms); note")
+        self.assertEqual(lines[0], "multi-claude: Claude Code was not started: network check failed for account "
+                                   "work (basic); note")
+        self.assertEqual(lines[1], "  failed:    proxy port: x not reachable (3 ms)")
+        self.assertEqual(lines[2], "  likely:    the proxy is not running, or it listens on another port")
+        self.assertTrue(lines[3].startswith("  fix:       start it, or correct the proxy shown above: "
+                                            "multi-claude proxy work PORT"), lines[3])
+        self.assertEqual(lines[4], "  check all: multi-claude netcheck work")
+        self.assertFalse(any(line.startswith("  passed:") for line in lines), text)
         if WINDOWS:
-            self.assertIn("$env:{}=1; claude-work".format(SKIP), text)
-            self.assertIn('cmd /c "set {}=1&& claude-work"'.format(SKIP), text)
+            self.assertIn("  skip once (not recommended, PowerShell): try {{ $env:{}=1; claude-work }}".format(SKIP),
+                          text)
+            self.assertIn('  skip once (not recommended, cmd):        cmd /c "set {}=1&& claude-work"'.format(SKIP),
+                          text)
         else:
-            self.assertIn("  skip once: {}=1 claude-work".format(SKIP), lines)
+            self.assertIn("  skip once (not recommended): {}=1 claude-work".format(SKIP), lines)
         self.assertEqual(lines[-1], "  turn off:  multi-claude netcheck work off")
-        _, account = self.config("http://127.0.0.1:1", "strict", clash_tun=True)
-        results = [launchgate.CheckResult("clash", True, "ok", 1),
-                   launchgate.CheckResult("proxy-port", False, "down", 1)]
+        # 设置类失败：消息已写明怎么改，不出 likely / fix，仍给诊断命令。
+        results = [launchgate.CheckResult("proxy-port", False, "no proxy in effect", 1, launchgate.REASON_SETTING)]
         text = launchgate.failure_text(account, results, "claude-work")
-        self.assertIn("  passed: clash", text.split("\n"))
+        self.assertNotIn("likely:", text)
+        self.assertIn("  check all: multi-claude netcheck work", text.split("\n"))
+        _, account = self.config("http://127.0.0.1:1", "strict", clash_tun=True)
+        results = [launchgate.CheckResult("clash", True, "mode=rule, tun on", 1),
+                   launchgate.CheckResult("proxy-port", False, "down", 1, launchgate.REASON_PORT)]
+        text = launchgate.failure_text(account, results, "claude-work")
+        self.assertIn("  passed:    Clash settings (mode=rule, tun on; the node itself is not tested)",
+                      text.split("\n"))
+        self.assertIn("  likely:    Clash or the proxy is not running, or it listens on another port",
+                      text.split("\n"))
         self.assertTrue(text.endswith("multi-claude netcheck work off --clash off"), text)
+
+    # 失败提示改可读（docs/feature/feature-netgate-readable.md §8 第 2–6 条）
+
+    def test_item_label_tun_states(self):
+        """§5.1.3：不设代理那一项按 TUN 三态命名，三种都不写 direct；其余项用大白话名。"""
+        label = launchgate.item_label
+        self.assertEqual(label("direct-country", True),
+                         "exit country of requests without a proxy (these go through Clash TUN)")
+        self.assertEqual(label("direct-country", False), "exit country of requests without a proxy (Clash TUN is off)")
+        self.assertEqual(label("direct-country"), "exit country of requests without a proxy")
+        for tun in (True, False, None):
+            self.assertNotIn("direct", label("direct-country", tun))
+        self.assertEqual([label(item) for item in ("clash", "proxy-port", "proxy-country")],
+                         ["Clash settings", "proxy port", "exit country through the proxy"])
+
+    def test_tun_state_reaches_direct_result(self):
+        """§5.1.3：Clash 通过时 direct-country 带读到的 TUN 开关；Clash 失败（诊断模式继续查）或没开时为 None。"""
+        proxy = self.proxy()
+        mihomo = MihomoServer()
+        self.addCleanup(mihomo.stop)
+        api = {"address": mihomo.address}
+        cases = [  # (mode, tun 开, 要 TUN, 要全局) → direct-country.tun
+            ("rule", True, True, False, True),
+            ("global", False, False, True, False),
+            ("rule", True, False, True, None)]  # 要全局但是 rule → Clash 失败，TUN 虽开也不作数
+        for mode, tun, need_tun, need_global, expected in cases:
+            with self.subTest(mode=mode, tun=tun):
+                mihomo.server.payload = {"mode": mode, "tun": {"enable": tun}}
+                found = self.by_item(self.results(proxy.url, "strict", clash_api=api, clash_tun=need_tun,
+                                                  clash_global=need_global))
+                self.assertIs(found["direct-country"].tun, expected)
+                self.assertIsNone(found["proxy-country"].tun)
+        found = self.by_item(self.results(proxy.url, "strict"))
+        self.assertIsNone(found["direct-country"].tun)
+
+    def test_direct_refused_is_network(self):
+        """§8-6：不设代理那一项直连 trace 被拒 → network（不是 port：那里没有代理）。"""
+        with mock.patch.dict(os.environ, {launchgate.TEST_TRACE_ENV: "127.0.0.1:{}".format(closed_port())}):
+            result = self.direct_only()
+        self.assertFalse(result.ok)
+        self.assertIn("connection refused", result.detail)
+        self.assertEqual(result.reason, launchgate.REASON_NETWORK)
+
+    def test_no_proxy_is_setting(self):
+        """§8-6：没有生效的代理 → setting，消息已写明怎么改，不出 likely / fix。"""
+        config, account = self.config("inherit", "basic")
+        (result,) = launchgate.run_checks(config, account, stop_on_failure=False)
+        self.assertEqual(result.reason, launchgate.REASON_SETTING)
+        self.assertEqual(launchgate.hint_lines(result, account), [])
+
+    def test_classify_short_text(self):
+        """§5.1.2：原因只带异常类名，不带 OpenSSL / 系统的原始报错；“断开”优先于其它 SSL 错误。"""
+        eof = ssl.SSLEOFError(8, "EOF occurred in violation of protocol (_ssl.c:1006)")
+        self.assertEqual(launchgate._classify(eof), "connection cut off by the other side (SSLEOFError)")
+        self.assertEqual(launchgate._classify(ConnectionResetError(54, "Connection reset by peer")),
+                         "connection cut off by the other side (ConnectionResetError)")
+        self.assertEqual(launchgate._classify(ssl.SSLError(1, "[SSL] wrong version number (_ssl.c:1)")),
+                         "TLS error (SSLError)")
+        self.assertEqual(launchgate._classify(socket.gaierror(8, "nodename nor servname provided")),
+                         "DNS lookup failed (gaierror)")
+        self.assertEqual(launchgate._classify(OSError(65, "No route to host")), "No route to host (OSError)")
+        self.assertEqual(launchgate._classify(OSError()), "OSError")
+        expected = {launchgate.REASON_CUT: [eof, ConnectionResetError()],
+                    launchgate.REASON_TIMEOUT: [socket.timeout()],
+                    launchgate.REASON_DNS: [socket.gaierror()],
+                    launchgate.REASON_NETWORK: [ssl.SSLError(), ConnectionRefusedError(), OSError()]}
+        for reason, errors in expected.items():
+            for error in errors:
+                self.assertEqual(launchgate._reason_of(error), reason, error)
+
+    def test_retry_text_when_attempts_differ(self):
+        """§5.1.2：两次失败说明不同 → 带上第一次的原因；类别取第二次的。"""
+        attempts = [launchgate.CheckFailure("first", launchgate.KIND_TRANSIENT, launchgate.REASON_CUT),
+                    launchgate.CheckFailure("second", "other", launchgate.REASON_TIMEOUT)]
+
+        def step():
+            raise attempts.pop(0)
+
+        with self.assertRaises(launchgate.CheckFailure) as caught:
+            launchgate._retry_once(step)
+        self.assertEqual(str(caught.exception), "second; retried once, first attempt: first")
+        self.assertEqual(caught.exception.reason, launchgate.REASON_TIMEOUT)
+        # 同一类别、异常类不同（3.8 上同一种断开实测会这样）→ 仍算“同样失败”，只留第二次的说明。
+        cut = (launchgate.KIND_TRANSIENT, launchgate.REASON_CUT)
+        attempts[:] = [launchgate.CheckFailure("cut (SSLZeroReturnError)", *cut),
+                       launchgate.CheckFailure("cut (ConnectionResetError)", *cut)]
+        with self.assertRaises(launchgate.CheckFailure) as caught:
+            launchgate._retry_once(step)
+        self.assertEqual(str(caught.exception), "cut (ConnectionResetError); retried once, failed the same way")
+
+    def test_clash_secret_unsendable_reason(self):
+        """§8-6：secret 含无法放进 HTTP 头的字符 → clash-secret（kind 仍是 other，自动查找照旧）。"""
+        mihomo = MihomoServer()
+        self.addCleanup(mihomo.stop)
+        with self.assertRaises(launchgate.CheckFailure) as caught:
+            launchgate.read_clash_state(mihomo.address, "密钥")
+        self.assertEqual(caught.exception.reason, launchgate.REASON_CLASH_SECRET)
+        self.assertEqual(caught.exception.kind, "other")
+        self.assertNotIn("密钥", str(caught.exception))
+
+    def hints(self, item, reason, tun=None, clash=False, country="US"):
+        _, account = self.config("http://127.0.0.1:1", "strict", country=country, clash_tun=clash or None)
+        result = launchgate.CheckResult(item, False, "x", 1, reason, tun)
+        return dict(launchgate.hint_lines(result, account))
+
+    def test_hint_lines_every_reason(self):
+        """§5.1.4：除 setting 外每个类别都有 likely 与 fix；没开 Clash 检查时通用类别不提 Clash。"""
+        reasons = [value for key, value in vars(launchgate).items() if key.startswith("REASON_")]
+        self.assertEqual(len(reasons), 18)
+        clash_only = {"clash-unset", "clash-unreachable", "clash-auth", "clash-secret", "clash-bad", "tun-off",
+                      "mode-global", "mode-direct"}
+        for reason in reasons:
+            for item in ("proxy-port", "direct-country", "proxy-country", "clash"):
+                with self.subTest(reason=reason, item=item):
+                    hints = self.hints(item, reason)
+                    if reason == "setting":
+                        self.assertEqual(hints, {})
+                        continue
+                    self.assertEqual(sorted(hints), ["fix", "likely"])
+                    if reason not in clash_only:
+                        self.assertNotIn("Clash", hints["likely"] + hints["fix"])
+        # Clash 专属类别逐个核修法（开了 Clash 检查的账号）。
+        expected_fix = {"clash-unset": "multi-claude clash-api auto",
+                        "clash-unreachable": "start Clash, then run: multi-claude clash-api auto",
+                        "clash-auth": "multi-claude clash-api ADDRESS --secret-stdin",
+                        "clash-secret": "set it again: multi-claude clash-api ADDRESS --secret-stdin",
+                        "clash-bad": "multi-claude clash-api auto", "tun-off": "turn on TUN mode in Clash",
+                        "mode-global": "switch Clash to global mode", "mode-direct": "switch Clash to rule or global mode"}
+        for reason, fix in expected_fix.items():
+            self.assertEqual(self.hints("clash", reason, clash=True)["fix"], fix, reason)
+
+    def test_hint_lines_by_path(self):
+        """§5.1.4：断开 / 超时 / 国家不符按线路三档措辞不同；TUN 开时追加 rule 模式说明；国家写设定值。"""
+        node = self.hints("direct-country", "cut", tun=True, clash=True)
+        own = self.hints("direct-country", "cut", tun=False, clash=True)
+        unknown = self.hints("direct-country", "cut")
+        self.assertEqual(node["likely"], "the Clash node in use is down, or the line to it is dropping connections"
+                                         " (in rule mode, api.anthropic.com may also match a DIRECT rule)")
+        self.assertEqual(node["fix"], "switch Clash to another node, or wait a minute and try again")
+        self.assertEqual(own["likely"], "your network dropped the connection")
+        self.assertIn("TUN / VPN", unknown["likely"])
+        # 经代理那一项：没有 rule 模式后缀；没开 Clash 检查时说代理的上游服务器。
+        self.assertNotIn("DIRECT rule", self.hints("proxy-country", "cut", clash=True)["likely"])
+        self.assertIn("the proxy's upstream server", self.hints("proxy-country", "cut")["likely"])
+        timeouts = {self.hints("direct-country", "timeout", tun=tun, clash=clash)["likely"]
+                    for tun, clash in ((True, True), (False, True), (None, False))}
+        self.assertEqual(len(timeouts), 3)
+        country = self.hints("proxy-country", "country", clash=True, country="JP")
+        self.assertEqual(country["likely"], "the Clash node in use does not exit in JP")
+        self.assertIn("switch to a node in JP (in rule mode, check which rule", country["fix"])
+        direct_country = self.hints("direct-country", "country", tun=True, clash=True, country="JP")
+        self.assertNotIn("check which rule", direct_country["fix"])
+        self.assertIn("may also match a DIRECT rule", direct_country["likely"])
+        self.assertIn("node in JP", self.hints("direct-country", "country", tun=False, clash=True,
+                                               country="JP")["fix"])
+
+    def test_hint_lines_cert_and_port(self):
+        """§5.1.4：证书两项修法不同（NODE_EXTRA_CA_CERTS 只用于经代理那一项）；端口修法带账号名。"""
+        self.assertIn("set NODE_EXTRA_CA_CERTS", self.hints("proxy-country", "cert")["fix"])
+        self.assertIn("NODE_EXTRA_CA_CERTS is not used for requests without a proxy",
+                      self.hints("direct-country", "cert")["fix"])
+        self.assertIn("multi-claude proxy work PORT", self.hints("proxy-port", "port")["fix"])
+        self.assertTrue(self.hints("proxy-port", "port", clash=True)["likely"].startswith("Clash or the proxy"))
 
     def test_parse_loc_and_trace_hook(self):
         """§5.1.2：trace 响应取 loc=；测试钩子只在 MULTI_CLAUDE_TEST_MODE=1 时生效。"""
@@ -922,8 +1133,12 @@ class LaunchGateCliBase(CliTestCase):
 
     def assert_refused(self, code, err, started, level="basic"):
         self.assertEqual(code, 5, err)
-        self.assertIn("multi-claude: network check failed for account work ({}): proxy-port:".format(level), err)
-        self.assertIn("skip once", err)
+        # 首行保留 “network check failed”：README 让用户按它区分本检查与 Claude Code 自己的退出码 5。
+        self.assertIn("multi-claude: Claude Code was not started: network check failed for account work ({})".format(
+            level), err)
+        self.assertIn("\n  failed:    proxy port: ", err)
+        self.assertIn("\n  check all: multi-claude netcheck work", err)
+        self.assertIn("skip once (not recommended", err)
         self.assertIn("turn off:  multi-claude netcheck work off", err)
         self.assertFalse(started, "claude / code must not run")
 
@@ -1030,14 +1245,18 @@ class NetCheckCommandTest(LaunchGateCliBase):
         self.ok("netcheck", "work", "strict")
         result = self.ok("netcheck", "work")
         self.assertIn("network check of work: strict, US", result.out)
-        self.assertIn("ok   proxy-port", result.out)
-        self.assertIn("ok   direct-country loc=US (direct)", result.out)
-        self.assertIn("ok   proxy-country loc=US (via", result.out)
+        self.assertIn("ok   proxy port: ", result.out)
+        self.assertIn("ok   exit country of requests without a proxy: loc=US (", result.out)
+        self.assertIn("ok   exit country through the proxy: loc=US, via", result.out)
+        self.assertNotIn("direct", result.out)
         self.trace.httpd.loc = "JP"
         result = self.run_cli("netcheck", "work")
         self.assertEqual(result.code, 5, result)
-        self.assertIn("fail direct-country loc is JP", result.out)
-        self.assertIn("fail proxy-country loc is JP", result.out)
+        self.assertIn("fail exit country of requests without a proxy: exits in JP", result.out)
+        self.assertIn("fail exit country through the proxy: exits in JP", result.out)
+        # 失败项下给可能原因与修法；没开 Clash 检查，不知道不设代理的请求走哪，按“不明”写。
+        self.assertIn("\n       likely: requests without a proxy do not leave from US", result.out)
+        self.assertIn("\n       fix:    switch to a node in US", result.out)
 
     def test_validation_and_warnings(self):
         """R-C4 / §5.1.5：--country 非法退出 2；未登记账号退出 1；--clash 与单项开关同给退出 2；各类只 warn 的情况。"""
@@ -1085,7 +1304,7 @@ class NetCheckCommandTest(LaunchGateCliBase):
             json.dump(data, handle)
         result = self.ok("netcheck", "work")
         self.assertIn("network check of work: clash", result.out)
-        self.assertIn("ok   clash mode=global, tun on", result.out)
+        self.assertIn("ok   Clash settings: mode=global, tun on; the node itself is not tested", result.out)
         mihomo.server.payload = {"mode": "rule", "tun": {"enable": True}}
         self.assertEqual(self.run_cli("netcheck", "work").code, 5)
 
@@ -1104,7 +1323,7 @@ class NetCheckCommandTest(LaunchGateCliBase):
         if not WINDOWS:
             self.assertEqual(os.stat(os.path.join(self.state, "config.json")).st_mode & 0o777, 0o600)
         self.ok("netcheck", "work", "off", "--clash", "on")
-        self.assertIn("ok   clash mode=global, tun on", self.ok("netcheck", "work").out)
+        self.assertIn("ok   Clash settings: mode=global, tun on", self.ok("netcheck", "work").out)
         self.ok("clash-api", mihomo.address)
         self.assertIn("secret not set", self.ok("clash-api").out)
         result = self.run_cli("netcheck", "work")
@@ -1201,7 +1420,7 @@ class GateTest(LaunchGateCliBase):
         code, received, _, err = self.launch("--version")
         self.assert_refused(code, err, bool(received))
         if not WINDOWS:
-            self.assertIn("skip once: {}=1 claude-work".format(SKIP), err)
+            self.assertIn("skip once (not recommended): {}=1 claude-work".format(SKIP), err)
         self.ok("proxy", "work", self.proxy.url)
         code, received, _, err = self.launch(env={"NO_PROXY": "api.anthropic.com", "no_proxy": "api.anthropic.com"})
         self.assert_refused(code, err, bool(received))
@@ -1264,8 +1483,8 @@ class GateTest(LaunchGateCliBase):
         self.proxy.server.redirect = other.port
         code, received, _, err = self.launch()
         self.assertEqual(code, 5, err)
-        self.assertIn("(strict, US): proxy-country: loc is JP, expected US", err)
-        self.assertIn("  passed: proxy-port, direct-country", err)
+        self.assertIn("(strict, US)\n  failed:    exit country through the proxy: exits in JP, expected US, via", err)
+        self.assertIn("\n  passed:    proxy port, exit country of requests without a proxy\n", err)
         self.assertFalse(received)
 
     def test_clash_via_launcher(self):
@@ -1281,7 +1500,8 @@ class GateTest(LaunchGateCliBase):
         mihomo.server.payload = {"mode": "rule", "tun": {"enable": False}}
         code, received, _, err = self.launch()
         self.assertEqual(code, 5, err)
-        self.assertIn("(clash tun): clash: Clash TUN is off", err)
+        self.assertIn("(clash tun)\n  failed:    Clash settings: Clash TUN is off (", err)
+        self.assertIn("\n  fix:       turn on TUN mode in Clash\n", err)
         self.assertIn("multi-claude netcheck work off --clash off", err)
         self.assertFalse(received)
 

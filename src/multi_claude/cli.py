@@ -1556,9 +1556,14 @@ def cmd_netcheck_show(name: str) -> int:
     except KeyboardInterrupt:
         sys.stderr.write("multi-claude: network check interrupted\n")
         return 130
+    gate = _launchgate()
     for result in results:
-        print("{:<4} {} {} ({} ms)".format("ok" if result.ok else "fail", result.item, result.detail,
-                                           result.elapsed_ms))
+        # 项名与说明和启动被拒时的提示一致；失败项下给同样的可能原因与修法（方案 feature-netgate-readable §5.1.5）。
+        print("{:<4} {}: {} ({} ms)".format("ok" if result.ok else "fail", gate.item_label(result.item, result.tun),
+                                            gate.check_detail(result), result.elapsed_ms))
+        if not result.ok:
+            for key, text in gate.hint_lines(result, account):
+                print("       {:<7} {}".format(key + ":", text))
     return accounts.EXIT_OK if all(result.ok for result in results) else accounts.EXIT_NETCHECK
 
 

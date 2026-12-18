@@ -120,11 +120,17 @@
 - `gate(config, account, hint)`、`skip_mode()`、通过行 / 失败文案、`scope_text`、Windows 两行跳过写法、`KeyboardInterrupt` → 130：同 multi-codex，前缀 `multi-claude:`，跳过变量 `MULTI_CLAUDE_SKIP_NETCHECK`（只接受 `1`：打印一行后跳过；值先 `strip()`，其它值视为未设置）。multi-codex 的 `quiet` 档只供它的 `usage --live` 使用，multi-claude 没有该命令，不实现。失败文案示例：
 
 ```text
-multi-claude: network check failed for account work (strict, US): proxy-country: loc is JP, expected US (via http://127.0.0.1:7905 from HTTPS_PROXY (launcher)) (412 ms)
-  passed: proxy-port, direct-country
-  skip once: MULTI_CLAUDE_SKIP_NETCHECK=1 claude-work
+multi-claude: Claude Code was not started: network check failed for account work (strict, US)
+  failed:    exit country through the proxy: exits in JP, expected US, via http://127.0.0.1:7905 from HTTPS_PROXY (launcher) (412 ms)
+  likely:    the proxy's upstream server does not exit in US
+  fix:       switch to a node in US
+  check all: multi-claude netcheck work
+  passed:    proxy port, exit country of requests without a proxy
+  skip once (not recommended): MULTI_CLAUDE_SKIP_NETCHECK=1 claude-work
   turn off:  multi-claude netcheck work off
 ```
+
+> 2026-12-18：失败文案已改为上面的多行格式（原为一长行，项名用 `proxy-port` / `direct-country` 等内部名），见 `docs/feature/feature-netgate-readable.md`。
 
 - 测试注入（只在 `MULTI_CLAUDE_TEST_MODE=1` 时生效，与 `netcheck.TEST_TARGETS_HOOK` 同一约定）：`MULTI_CLAUDE_TEST_TRACE=<host>:<port>` 替换 trace 目标，`MULTI_CLAUDE_TEST_CA=<pem>` 替换 CA。
 
