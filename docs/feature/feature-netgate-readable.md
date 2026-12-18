@@ -1,6 +1,6 @@
 # 启动前网络检查：失败提示改可读
 
-> 2026-12-18 注记：设计评审 4 轮收敛；代码已落地（未发版），代码评审进行中。
+> 2026-12-18 注记：设计评审 4 轮收敛，代码评审 2 轮可合并；已随 v0.23.0 发布（PR #76 合入 main `b741bb7`）。实现位置：`src/multi_claude/launchgate.py` 的 `failure_text`、`hint_lines`、`item_label`，`src/multi_claude/cli.py` 的 `cmd_netcheck_show`。
 
 ## 1. 背景
 

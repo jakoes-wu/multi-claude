@@ -38,6 +38,7 @@
 | artifacts 扫描缓存 | `artifacts` 在状态目录存扫描缓存（0600），第二次起每个会话文件只读新增部分；文件被替换、截短或改写时整份重读 | `feature-artifacts-cache.md` | v0.21.0（PR #70） |
 | list 显示登录到期日 | `list` 加 `LOGIN ENDS` 列与 `--json` 的 `login_ends`，取登录信息里的 `refreshTokenExpiresAt`（与 `claude auth status` 的 `loginExpiresAt` 相同），不多联网；剩 10 天内或已到期时 stderr 提醒重新登录；续期后重读以显示新日期 | `feature-login-expiry.md` | v0.22.0（PR #72） |
 | 查国家断线重试一次 | strict 启动前检查查出口国家时，连接被对方中途断开（含代理回 502/503/504）立即重试一次；超时、国家不符、证书错误仍立即失败；`netcheck NAME` 显示第一次失败原因 | `feature-netgate-retry.md` | v0.22.1（PR #74） |
+| 启动被拒提示改可读 | strict 启动前检查失败时，首行直说 Claude Code 没有启动及原因，按失败类别给可能原因与修法和 `netcheck NAME` 诊断命令；检查项改用好懂的名字，开着 Clash TUN 时不再写 direct；原始报错只留异常类名；跳过一次标“不建议”；`netcheck NAME` 输出同步 | `feature-netgate-readable.md` | v0.23.0（PR #76） |
 | 补全与 JSON | `completion bash/zsh/fish`；`list --json`、`list --names` | 同上 | v0.2.0（PR #4） |
 | 清除鉴权覆盖变量 | 启动命令默认 `unset` 四个鉴权变量 | 同上 | v0.2.0（PR #4） |
 
