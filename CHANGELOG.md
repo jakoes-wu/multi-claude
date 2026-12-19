@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-19
+
 ### Added
 
 - Messages, help and errors can be shown in Chinese: `multi-claude lang zh` (or
@@ -510,7 +512,8 @@ First release (macOS and Linux).
   program (`.../@anthropic-ai/claude-code/bin/claude.exe`) and the Linux
   systemd user service of the background supervisor.
 
-[Unreleased]: https://github.com/jakoes-wu/multi-claude/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/jakoes-wu/multi-claude/compare/v0.24.0...HEAD
+[0.24.0]: https://github.com/jakoes-wu/multi-claude/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/jakoes-wu/multi-claude/compare/v0.22.1...v0.23.0
 [0.22.1]: https://github.com/jakoes-wu/multi-claude/compare/v0.22.0...v0.22.1
 [0.22.0]: https://github.com/jakoes-wu/multi-claude/compare/v0.21.0...v0.22.0
