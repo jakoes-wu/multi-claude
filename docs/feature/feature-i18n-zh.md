@@ -2,7 +2,7 @@
 
 > 2026-12-18 注记：方案已定（设计评审 7 轮收敛：第 7 轮 0 高 0 中），代码待落地。
 >
-> 2026-12-18 落地注记：代码已落地（待代码评审）。取语言与 `_()` / `_n()` 在 `src/multi_claude/i18n.py`，对照表 `src/multi_claude/zh.py`（`ZH` 916 条、`ZH_ARGPARSE` 43 条），`lang` 命令为 `cli.py` 的 `cmd_lang`，`i18n.setup()` 在 `cli.main` 的钩子分支之后；失败提示按显示宽度对齐在 `launchgate.py` 的 `failure_text` / `_short_row`。与 §4 的出入：`tests/test_packaging.py` 不导入 `multi_claude`，未加 `import helpers`；`platform.LINK_PERMISSION_HINT` 改为函数 `link_permission_hint()`（顶层不得调 `_()`），`shared.py` 同步改调用。
+> 2026-12-19 落地注记：设计评审 7 轮收敛，代码评审 2 轮（第 8、9 轮）可合并；已随 v0.24.0 发布（PR #79 合入 main `170b016`）。取语言与 `_()` / `_n()` 在 `src/multi_claude/i18n.py`，对照表 `src/multi_claude/zh.py`（`ZH` 916 条、`ZH_ARGPARSE` 43 条），`lang` 命令为 `cli.py` 的 `cmd_lang`，`i18n.setup()` 在 `cli.main` 的钩子分支之后；失败提示按显示宽度对齐在 `launchgate.py` 的 `failure_text` / `_short_row`。与 §4 的出入：`tests/test_packaging.py` 不导入 `multi_claude`，未加 `import helpers`；`platform.LINK_PERMISSION_HINT` 改为函数 `link_permission_hint()`（顶层不得调 `_()`），`shared.py` 同步改调用。
 
 ## 1. 背景
 
