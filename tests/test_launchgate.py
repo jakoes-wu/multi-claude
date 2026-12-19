@@ -97,6 +97,15 @@ class _TraceHTTP(_ThreadingHTTP):
             raise OSError("test fault: hang")
         if fault in ("drop", "reset"):
             if fault == "reset":
+                # 先等客户端发来 TLS 握手的第一段（ClientHello）再发 RST，模拟“握手中途被断”。
+                # 不能 accept 后立刻 RST：http.client 连上后马上 setsockopt(TCP_NODELAY)，
+                # macOS 对已收到 RST 的连接做 setsockopt 会报 EINVAL（Errno 22），不属于“连接被断”、不重试，
+                # 用例因此偶发失败。真实网络里 RST 至少晚一个往返才到，碰不到这个窗口。
+                raw.settimeout(5)
+                try:
+                    raw.recv(1)
+                except OSError:
+                    pass
                 # linger{开, 0 秒} 让 close 发 RST；Winsock 的 linger 是两个 u_short，POSIX 是两个 int。
                 linger = struct.pack("HH" if WINDOWS else "ii", 1, 0)
                 raw.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
