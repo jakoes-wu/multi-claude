@@ -19,6 +19,7 @@ import unicodedata
 from datetime import datetime, timezone
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
+from .i18n import _
 from . import history, platform, statusline
 from .fsutil import build_manifest, copy_tree, diff_manifests
 
@@ -90,9 +91,9 @@ def project_dir(account_dir: str, variants: List[str]) -> Tuple[str, str]:
             if os.path.isdir(path) and path not in [item[0] for item in found]:
                 found.append((path, variant))
     if not found:
-        raise HandoffError("no sessions for {} in {}".format(variants[0], projects))
+        raise HandoffError(_("no sessions for {} in {}").format(variants[0], projects))
     if len(found) > 1:
-        raise HandoffError("several session directories match {}: {}".format(
+        raise HandoffError(_("several session directories match {}: {}").format(
             variants[0], ", ".join(item[0] for item in found)))
     return found[0]
 
@@ -101,14 +102,14 @@ def pick_session(directory: str, requested: Optional[str], current: Optional[str
     """选会话：--session 优先；其次当前会话（仅当它在这个目录里）；最后取修改时间最新的一条。"""
     if requested is not None:
         if not os.path.isfile(os.path.join(directory, requested + ".jsonl")):
-            raise HandoffError("session {} not found in {}".format(requested, directory))
+            raise HandoffError(_("session {} not found in {}").format(requested, directory))
         return requested
     if current and SESSION_ID_PATTERN.match(current) and os.path.isfile(os.path.join(directory, current + ".jsonl")):
         return current
     candidates = [name[:-len(".jsonl")] for name in os.listdir(directory)
                   if name.endswith(".jsonl") and os.path.isfile(os.path.join(directory, name))]
     if not candidates:
-        raise HandoffError("no sessions in {}".format(directory))
+        raise HandoffError(_("no sessions in {}").format(directory))
     return max(candidates, key=lambda sid: os.stat(os.path.join(directory, sid + ".jsonl")).st_mtime_ns)
 
 
@@ -121,7 +122,7 @@ def plan(source_account_dir: str, target_account_dir: str, variants: List[str],
     # 来源会话可能正在追加，只取到最后一个完整行，避免目标里出现半行 JSON。
     end = raw.rfind(b"\n")
     if end < 0:
-        raise HandoffError("session {} has no complete lines yet".format(session_id))
+        raise HandoffError(_("session {} has no complete lines yet").format(session_id))
     content = raw[:end + 1]
     target_dir = os.path.join(target_account_dir, "projects", os.path.basename(source_dir))
     return Plan(session_id, cwd, source_dir, target_dir, content,
@@ -162,7 +163,7 @@ def execute(handoff: Plan, force: bool) -> List[str]:
     backups = []
     if handoff.state == CONFLICT:
         if not force:
-            raise RuntimeError("conflict must be handled by the caller")
+            raise RuntimeError("conflict must be handled by the caller")  # i18n: keep
         # 备份名不以 .jsonl 结尾，Claude 不会把它当成会话列出来。
         for path in (target_file, target_extra):
             if os.path.lexists(path):

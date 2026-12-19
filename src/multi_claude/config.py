@@ -11,6 +11,7 @@ import re
 import urllib.parse
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
+from .i18n import _
 from . import platform
 from .fsutil import atomic_write, expand
 
@@ -232,7 +233,7 @@ def load_config() -> Tuple[Config, bool]:
     except FileNotFoundError:
         return default_config(), False
     except OSError as exc:
-        raise ConfigError("cannot read {}: {}".format(path, exc))
+        raise ConfigError(_("cannot read {}: {}").format(path, exc))
     return parse_config(raw, path), True
 
 
@@ -245,11 +246,11 @@ def parse_config(raw: str, source: str) -> Config:
     try:
         data = json.loads(raw)
     except ValueError as exc:
-        raise ConfigError("{} is not valid JSON: {}".format(source, exc))
+        raise ConfigError(_("{} is not valid JSON: {}").format(source, exc))
     if not isinstance(data, dict):
-        raise ConfigError("{}: top level must be an object".format(source))
+        raise ConfigError(_("{}: top level must be an object").format(source))
     if data.get("version", CONFIG_VERSION) != CONFIG_VERSION:
-        raise ConfigError("{}: unsupported version {!r}".format(source, data.get("version")))
+        raise ConfigError(_("{}: unsupported version {!r}").format(source, data.get("version")))
 
     defaults = default_config()
     root = _string_field(data, "root", defaults.root, source)
@@ -257,43 +258,43 @@ def parse_config(raw: str, source: str) -> Config:
 
     shared = data.get("shared", {})
     if not isinstance(shared, dict):
-        raise ConfigError("{}: 'shared' must be an object".format(source))
+        raise ConfigError(_("{}: 'shared' must be an object").format(source))
     shared_dir = shared.get("dir")
     if shared_dir is not None and (not isinstance(shared_dir, str) or not shared_dir):
-        raise ConfigError("{}: 'shared.dir' must be a non-empty string or null".format(source))
+        raise ConfigError(_("{}: 'shared.dir' must be a non-empty string or null").format(source))
     shared_items = shared.get("items", DEFAULT_SHARED_ITEMS)
     if not isinstance(shared_items, list) or not all(_valid_item(item) for item in shared_items):
-        raise ConfigError("{}: 'shared.items' must be a list of plain file names".format(source))
+        raise ConfigError(_("{}: 'shared.items' must be a list of plain file names").format(source))
     for item in shared_items:
         if is_unshareable(item):
-            raise ConfigError("{}: 'shared.items' must not include {}: it holds account-specific state".format(
+            raise ConfigError(_("{}: 'shared.items' must not include {}: it holds account-specific state").format(
                 source, item))
 
     launch_defaults = data.get("defaults", {})
     if not isinstance(launch_defaults, dict):
-        raise ConfigError("{}: 'defaults' must be an object".format(source))
-    defaults_env = _parse_env(launch_defaults.get("env", {}), "{}: defaults.env".format(source))
-    defaults_args = _parse_args(launch_defaults.get("args", []), "{}: defaults.args".format(source))
+        raise ConfigError(_("{}: 'defaults' must be an object").format(source))
+    defaults_env = _parse_env(launch_defaults.get("env", {}), _("{}: defaults.env").format(source))
+    defaults_args = _parse_args(launch_defaults.get("args", []), _("{}: defaults.args").format(source))
 
     accounts_raw = data.get("accounts", {})
     if not isinstance(accounts_raw, dict):
-        raise ConfigError("{}: 'accounts' must be an object".format(source))
+        raise ConfigError(_("{}: 'accounts' must be an object").format(source))
     accounts: Dict[str, Account] = {}
     seen = {}
     default_name = None
     for name, value in accounts_raw.items():
         if not NAME_PATTERN.match(name):
-            raise ConfigError("{}: invalid account name {!r}".format(source, name))
+            raise ConfigError(_("{}: invalid account name {!r}").format(source, name))
         folded = name.casefold()
         if folded in seen:
-            raise ConfigError("{}: account names {!r} and {!r} differ only in case".format(
+            raise ConfigError(_("{}: account names {!r} and {!r} differ only in case").format(
                 source, seen[folded], name))
         seen[folded] = name
         account = _parse_account(name, value, source)
         if account.identity == IDENTITY_DEFAULT:
             # 一台机器只有一个 ~/.claude，不可能有两个 default 身份的账号。
             if default_name is not None:
-                raise ConfigError("{}: accounts {!r} and {!r} both have identity 'default'".format(
+                raise ConfigError(_("{}: accounts {!r} and {!r} both have identity 'default'").format(
                     source, default_name, name))
             default_name = name
         accounts[name] = account
@@ -311,40 +312,40 @@ def _check_dirs(accounts: Dict[str, Account], source: str) -> None:
     for account in accounts.values():
         folded = account.dir.casefold()
         if folded in owners:
-            raise ConfigError("{}: accounts {!r} and {!r} use the same directory {!r}".format(
+            raise ConfigError(_("{}: accounts {!r} and {!r} use the same directory {!r}").format(
                 source, owners[folded], account.name, account.dir))
         owners[folded] = account.name
     for account in accounts.values():
         owner = owners.get(account.name.casefold())
         if owner is not None and owner != account.name:
-            raise ConfigError("{}: account {!r} has the name of the directory of account {!r}".format(
+            raise ConfigError(_("{}: account {!r} has the name of the directory of account {!r}").format(
                 source, account.name, owner))
 
 
 def _parse_routes(value: object, source: str) -> Tuple[List[RouteRule], Optional[str]]:
     """只校验形状；“规则引用的账号已登记”放到收敛计划里判冲突，remove 与 apply -f 才能得到同样的退出码 3。"""
     if not isinstance(value, dict):
-        raise ConfigError("{}: 'routes' must be an object".format(source))
+        raise ConfigError(_("{}: 'routes' must be an object").format(source))
     default = value.get("default")
     if default is not None and (not isinstance(default, str) or not NAME_PATTERN.match(default)):
-        raise ConfigError("{}: 'routes.default' must be an account name or null".format(source))
+        raise ConfigError(_("{}: 'routes.default' must be an account name or null").format(source))
     rules_raw = value.get("rules", [])
     if not isinstance(rules_raw, list):
-        raise ConfigError("{}: 'routes.rules' must be a list".format(source))
+        raise ConfigError(_("{}: 'routes.rules' must be a list").format(source))
     rules: List[RouteRule] = []
     seen = {}
     for item in rules_raw:
         if not isinstance(item, dict) or set(item) != {"path", "account"}:
-            raise ConfigError("{}: each route must be an object with exactly 'path' and 'account'".format(source))
+            raise ConfigError(_("{}: each route must be an object with exactly 'path' and 'account'").format(source))
         path, account = item["path"], item["account"]
         if not isinstance(account, str) or not NAME_PATTERN.match(account):
-            raise ConfigError("{}: route {!r}: invalid account name {!r}".format(source, path, account))
+            raise ConfigError(_("{}: route {!r}: invalid account name {!r}").format(source, path, account))
         try:
             expanded = validate_route_path(path)
         except ValueError as exc:
             raise ConfigError("{}: {}".format(source, exc))
         if expanded in seen:
-            raise ConfigError("{}: routes {!r} and {!r} point to the same directory".format(
+            raise ConfigError(_("{}: routes {!r} and {!r} point to the same directory").format(
                 source, seen[expanded], path))
         seen[expanded] = path
         rules.append(RouteRule(path, account))
@@ -354,15 +355,15 @@ def _parse_routes(value: object, source: str) -> Tuple[List[RouteRule], Optional
 def validate_route_path(path: object) -> str:
     """规则目录必须是绝对路径（可用 ~）且不是 /；返回 expand 后的路径。"""
     if not isinstance(path, str) or not path:
-        raise ValueError("route path must be a non-empty string")
+        raise ValueError(_("route path must be a non-empty string"))
     if platform.IS_WINDOWS:
         return _validate_route_path_windows(path)
     if not (path.startswith("/") or path == "~" or path.startswith("~/")):
-        raise ValueError("route path {!r} must be absolute or start with ~/".format(path))
+        raise ValueError(_("route path {!r} must be absolute or start with ~/").format(path))
     validate_value(path)
     expanded = expand(path)
     if expanded == "/":
-        raise ValueError("route path must not be / (use `route --default` instead)")
+        raise ValueError(_("route path must not be / (use `route --default` instead)"))
     return expanded
 
 
@@ -373,18 +374,18 @@ def _validate_route_path_windows(path: str) -> str:
     """
     has_drive = os.path.isabs(path) and bool(os.path.splitdrive(path)[0])
     if not (has_drive or path == "~" or path.startswith("~/") or path.startswith("~\\")):
-        raise ValueError("route path {!r} must be absolute or start with ~\\".format(path))
+        raise ValueError(_("route path {!r} must be absolute or start with ~\\").format(path))
     validate_value(path)
     expanded = expand(path)
     if os.path.splitdrive(expanded)[1] in ("\\", "/", ""):
-        raise ValueError("route path must not be a drive root (use `route --default` instead)")
+        raise ValueError(_("route path must not be a drive root (use `route --default` instead)"))
     return expanded
 
 
 def _string_field(data: dict, key: str, default: str, source: str) -> str:
     value = data.get(key, default)
     if not isinstance(value, str) or not value:
-        raise ConfigError("{}: '{}' must be a non-empty string".format(source, key))
+        raise ConfigError(_("{}: '{}' must be a non-empty string").format(source, key))
     return value
 
 
@@ -395,37 +396,37 @@ def _valid_item(item: object) -> bool:
 
 def _parse_account(name: str, value: object, source: str) -> Account:
     if not isinstance(value, dict):
-        raise ConfigError("{}: account {!r} must be an object".format(source, name))
+        raise ConfigError(_("{}: account {!r} must be an object").format(source, name))
     proxy_raw = value.get("proxy", PROXY_INHERIT)
     try:
         proxy = normalize_proxy(proxy_raw if proxy_raw is not None else PROXY_INHERIT)
     except ValueError as exc:
-        raise ConfigError("{}: account {!r}: {}".format(source, name, exc))
+        raise ConfigError(_("{}: account {!r}: {}").format(source, name, exc))
     shared = value.get("shared", False)
     if not isinstance(shared, bool):
-        raise ConfigError("{}: account {!r}: 'shared' must be true or false".format(source, name))
+        raise ConfigError(_("{}: account {!r}: 'shared' must be true or false").format(source, name))
     links = value.get("managed_links", [])
     if not isinstance(links, list) or not all(_valid_item(item) for item in links):
-        raise ConfigError("{}: account {!r}: 'managed_links' must be a list of names".format(source, name))
+        raise ConfigError(_("{}: account {!r}: 'managed_links' must be a list of names").format(source, name))
     identity = value.get("identity", IDENTITY_DIR)
     if identity not in IDENTITIES:
-        raise ConfigError("{}: account {!r}: 'identity' must be one of {}".format(
+        raise ConfigError(_("{}: account {!r}: 'identity' must be one of {}").format(
             source, name, ", ".join(IDENTITIES)))
-    where = "{}: account {!r}".format(source, name)
-    env = _parse_env(value.get("env", {}), where + " env")
-    args = _parse_args(value.get("args", []), where + " args")
+    where = _("{}: account {!r}").format(source, name)
+    env = _parse_env(value.get("env", {}), where + " env")  # i18n: keep
+    args = _parse_args(value.get("args", []), where + " args")  # i18n: keep
     directory = value.get("dir", name)
     if not isinstance(directory, str) or not NAME_PATTERN.match(directory):
-        raise ConfigError("{}: 'dir' must be a directory name like an account name".format(where))
+        raise ConfigError(_("{}: 'dir' must be a directory name like an account name").format(where))
     exclude = value.get("shared_exclude", [])
     if not isinstance(exclude, list) or not all(_valid_item(item) for item in exclude):
-        raise ConfigError("{}: 'shared_exclude' must be a list of names".format(where))
+        raise ConfigError(_("{}: 'shared_exclude' must be a list of names").format(where))
     renews = value.get("renews")
     if renews is not None:
         try:
             renews = validate_renews(renews)
         except ValueError:
-            raise ConfigError("{}: 'renews' must be a date YYYY-MM-DD".format(where))
+            raise ConfigError(_("{}: 'renews' must be a date YYYY-MM-DD").format(where))
     net_check = _parse_net_check(value.get("net_check"), where)
     return Account(name, proxy, shared, links, identity, env, args, directory, _unique(exclude), renews,
                    net_check)
@@ -434,11 +435,11 @@ def _parse_account(name: str, value: object, source: str) -> Account:
 def validate_renews(value: object) -> str:
     """校验续费日：整串 YYYY-MM-DD 且是真实存在的日期（拒绝 2026-02-30）。"""
     if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
-        raise ValueError("renewal date must be YYYY-MM-DD, e.g. 2026-11-10")
+        raise ValueError(_("renewal date must be YYYY-MM-DD, e.g. 2026-11-10"))
     try:
         datetime.datetime.strptime(value, "%Y-%m-%d")
     except ValueError:
-        raise ValueError("renewal date must be YYYY-MM-DD, e.g. 2026-11-10")
+        raise ValueError(_("renewal date must be YYYY-MM-DD, e.g. 2026-11-10"))
     return value
 
 
@@ -453,11 +454,11 @@ def _unique(items: List[str]) -> List[str]:
 
 def _parse_env(value: object, where: str) -> Dict[str, str]:
     if not isinstance(value, dict):
-        raise ConfigError("{} must be an object".format(where))
+        raise ConfigError(_("{} must be an object").format(where))
     result: Dict[str, str] = {}
     for key, item in value.items():
         if not isinstance(item, str):
-            raise ConfigError("{}: value of {!r} must be a string".format(where, key))
+            raise ConfigError(_("{}: value of {!r} must be a string").format(where, key))
         try:
             validate_env_key(key)
             validate_value(item)
@@ -469,7 +470,7 @@ def _parse_env(value: object, where: str) -> Dict[str, str]:
 
 def _parse_args(value: object, where: str) -> List[str]:
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-        raise ConfigError("{} must be a list of strings".format(where))
+        raise ConfigError(_("{} must be a list of strings").format(where))
     for item in value:
         try:
             validate_value(item)
@@ -481,32 +482,32 @@ def _parse_args(value: object, where: str) -> List[str]:
 def validate_name(name: str) -> None:
     if not NAME_PATTERN.match(name):
         raise ValueError(
-            "invalid account name {!r}: use 1-64 characters from [A-Za-z0-9._@+-], "
-            "starting with a letter or digit".format(name))
+            _("invalid account name {!r}: use 1-64 characters from [A-Za-z0-9._@+-], "
+              "starting with a letter or digit").format(name))
 
 
 def validate_env_key(key: str) -> None:
     """拒绝不能写进启动命令的环境变量名（方案 §5.1.5），比较时不分大小写。"""
     if not isinstance(key, str) or not ENV_KEY_PATTERN.match(key):
-        raise ValueError("invalid environment variable name {!r}".format(key))
+        raise ValueError(_("invalid environment variable name {!r}").format(key))
     upper = key.upper()
     if upper in _IDENTITY_KEYS:
-        raise ValueError("{} decides which login the account uses and cannot be set per launcher".format(key))
+        raise ValueError(_("{} decides which login the account uses and cannot be set per launcher").format(key))
     if upper in (var.upper() for var in PROXY_VARS):
-        raise ValueError("{} is managed by the proxy setting; use `multi-claude proxy`".format(key))
+        raise ValueError(_("{} is managed by the proxy setting; use `multi-claude proxy`").format(key))
     if upper == NETCHECK_SKIP_ENV:
         # 写进账号 env 会让这个账号每次都跳过网络检查，等于悄悄关掉它（方案 feature-launch-gate §7 第 4 条）。
-        raise ValueError("{} is reserved; set it on the command line for one run".format(NETCHECK_SKIP_ENV))
+        raise ValueError(_("{} is reserved; set it on the command line for one run").format(NETCHECK_SKIP_ENV))
     if (upper in _CREDENTIAL_KEYS or upper == "API_KEY" or upper.endswith("_API_KEY")
             or any(segment in _CREDENTIAL_SEGMENTS for segment in upper.split("_"))):
-        raise ValueError("{} looks like a credential; launchers are world-readable files, so put it in the "
-                         "account's settings.json env or use apiKeyHelper instead".format(key))
+        raise ValueError(_("{} looks like a credential; launchers are world-readable files, so put it in the "
+                           "account's settings.json env or use apiKeyHelper instead").format(key))
 
 
 def validate_value(value: str) -> None:
     # 换行和 NUL 写进 sh 脚本会破坏单行赋值的结构，也传不进 exec 的参数。
     if "\n" in value or "\r" in value or "\0" in value:
-        raise ValueError("values must not contain line breaks or NUL characters")
+        raise ValueError(_("values must not contain line breaks or NUL characters"))
 
 
 def normalize_proxy(value: object) -> str:
@@ -516,7 +517,7 @@ def normalize_proxy(value: object) -> str:
     带用户名密码的 URL 一律拒绝：启动命令是所有人可读的明文文件，写进去就泄露了。
     """
     if not isinstance(value, str) or not value:
-        raise ValueError("proxy must be a port number, a URL, 'off' or 'inherit'")
+        raise ValueError(_("proxy must be a port number, a URL, 'off' or 'inherit'"))
     if value in (PROXY_INHERIT, PROXY_OFF):
         return value
     if value.isdigit():
@@ -525,28 +526,28 @@ def normalize_proxy(value: object) -> str:
         return "http://127.0.0.1:{}".format(port)
     if "://" not in value:
         # 例如 `7891x`、`127.0.0.1:7890`：urlsplit 会得到空的或错误的 scheme，原报错让人看不出该怎么写。
-        raise ValueError("proxy must be a port (e.g. 7890), an http(s) URL (e.g. http://127.0.0.1:7890), "
-                         "off or inherit; got {!r}".format(value))
+        raise ValueError(_("proxy must be a port (e.g. 7890), an http(s) URL (e.g. http://127.0.0.1:7890), "
+                           "off or inherit; got {!r}").format(value))
     parts = urllib.parse.urlsplit(value)
     if parts.scheme in ("socks5", "socks5h", "socks4", "socks4a", "socks"):
-        raise ValueError("SOCKS proxies are not supported by Claude Code "
-                         "(https://code.claude.com/docs/en/network-config); use an HTTP proxy")
+        raise ValueError(_("SOCKS proxies are not supported by Claude Code "
+                           "(https://code.claude.com/docs/en/network-config); use an HTTP proxy"))
     if parts.scheme not in PROXY_SCHEMES:
-        raise ValueError("unsupported proxy scheme {!r}; use one of {}".format(
+        raise ValueError(_("unsupported proxy scheme {!r}; use one of {}").format(
             parts.scheme, ", ".join(PROXY_SCHEMES)))
     if parts.username is not None or parts.password is not None:
-        raise ValueError("proxy URL must not contain credentials")
+        raise ValueError(_("proxy URL must not contain credentials"))
     if parts.path not in ("", "/") or parts.query or parts.fragment:
-        raise ValueError("proxy URL must not contain a path, query or fragment")
+        raise ValueError(_("proxy URL must not contain a path, query or fragment"))
     host = parts.hostname
     if not host:
-        raise ValueError("proxy URL must contain a host")
+        raise ValueError(_("proxy URL must contain a host"))
     try:
         port = parts.port
     except ValueError:
-        raise ValueError("proxy URL has an invalid port")
+        raise ValueError(_("proxy URL has an invalid port"))
     if port is None:
-        raise ValueError("proxy URL must contain a port")
+        raise ValueError(_("proxy URL must contain a port"))
     _check_port(port)
     if ":" in host:
         host = "[{}]".format(host)
@@ -555,7 +556,7 @@ def normalize_proxy(value: object) -> str:
 
 def _check_port(port: int) -> None:
     if not 1 <= port <= 65535:
-        raise ValueError("proxy port must be between 1 and 65535, got {}".format(port))
+        raise ValueError(_("proxy port must be between 1 and 65535, got {}").format(port))
 
 
 NET_CHECK_LEVELS = ("off", "basic", "strict")
@@ -624,7 +625,7 @@ class ClashApi(object):
 def normalize_country(value: object) -> str:
     """两位字母国家代码，存大写。"""
     if not isinstance(value, str) or not COUNTRY_PATTERN.match(value):
-        raise ValueError("invalid country {!r}: use a two-letter code such as US".format(value))
+        raise ValueError(_("invalid country {!r}: use a two-letter code such as US").format(value))
     return value.upper()
 
 
@@ -637,42 +638,42 @@ def normalize_clash_address(value: object) -> str:
     mihomo 的命名管道名必须以 `\\.\pipe\` 开头（hub/route/server.go 的 startPipe），这里同样要求。
     """
     if not isinstance(value, str) or not value:
-        raise ValueError("Clash controller address must be a non-empty string")
-    if value.startswith("pipe:"):
-        value = value[len("pipe:"):]
+        raise ValueError(_("Clash controller address must be a non-empty string"))
+    if value.startswith("pipe:"):  # i18n: keep
+        value = value[len("pipe:"):]  # i18n: keep
     if value.lower().startswith(PIPE_PREFIX):
         if not platform.IS_WINDOWS:
-            raise ValueError("named pipe addresses are only supported on Windows")
+            raise ValueError(_("named pipe addresses are only supported on Windows"))
         if len(value) == len(PIPE_PREFIX):
-            raise ValueError("named pipe address must include a pipe name")
+            raise ValueError(_("named pipe address must include a pipe name"))
         return value
-    if value.startswith("unix:"):
-        path = value[len("unix:"):]
+    if value.startswith("unix:"):  # i18n: keep
+        path = value[len("unix:"):]  # i18n: keep
         if platform.IS_WINDOWS:
-            raise ValueError("unix socket addresses are not supported on Windows; use a TCP address "
-                             "or \\\\.\\pipe\\NAME")
+            raise ValueError(_("unix socket addresses are not supported on Windows; use a TCP address "
+                               "or \\\\.\\pipe\\NAME"))
         if not os.path.isabs(path):
-            raise ValueError("unix socket address must be an absolute path, e.g. unix:/tmp/mihomo.sock")
-        return "unix:" + path
+            raise ValueError(_("unix socket address must be an absolute path, e.g. unix:/tmp/mihomo.sock"))
+        return "unix:" + path  # i18n: keep
     if "://" not in value:
         value = "http://" + value
     parts = urllib.parse.urlsplit(value)
     if parts.scheme != "http":
-        raise ValueError("unsupported Clash controller scheme {!r}; use HOST:PORT, http://HOST:PORT, "
-                         "unix:/PATH or \\\\.\\pipe\\NAME".format(parts.scheme))
+        raise ValueError(_("unsupported Clash controller scheme {!r}; use HOST:PORT, http://HOST:PORT, "
+                           "unix:/PATH or \\\\.\\pipe\\NAME").format(parts.scheme))
     if parts.username is not None or parts.password is not None or parts.path not in ("", "/") \
             or parts.query or parts.fragment:
-        raise ValueError("Clash controller address must be HOST:PORT without a path; "
-                         "pass the secret with --secret-stdin")
+        raise ValueError(_("Clash controller address must be HOST:PORT without a path; "
+                           "pass the secret with --secret-stdin"))
     host = parts.hostname
     try:
         port = parts.port
     except ValueError:
-        raise ValueError("Clash controller address has an invalid port")
+        raise ValueError(_("Clash controller address has an invalid port"))
     if not host or port is None:
-        raise ValueError("Clash controller address must contain a host and a port")
+        raise ValueError(_("Clash controller address must contain a host and a port"))
     if not 1 <= port <= 65535:
-        raise ValueError("Clash controller port must be between 1 and 65535, got {}".format(port))
+        raise ValueError(_("Clash controller port must be between 1 and 65535, got {}").format(port))
     if ":" in host:
         host = "[{}]".format(host)
     return "http://{}:{}".format(host, port)
@@ -682,36 +683,36 @@ def _parse_net_check(value: object, where: str) -> NetCheck:
     if value is None:
         return NetCheck()
     if not isinstance(value, dict):
-        raise ConfigError("{}: 'net_check' must be an object".format(where))
+        raise ConfigError(_("{}: 'net_check' must be an object").format(where))
     level = value.get("level", "off")
     if level not in NET_CHECK_LEVELS:
-        raise ConfigError("{}: 'net_check.level' must be one of {}".format(where, ", ".join(NET_CHECK_LEVELS)))
+        raise ConfigError(_("{}: 'net_check.level' must be one of {}").format(where, ", ".join(NET_CHECK_LEVELS)))
     try:
         country = normalize_country(value.get("country", DEFAULT_COUNTRY))
     except ValueError as exc:
-        raise ConfigError("{}: 'net_check.country': {}".format(where, exc))
+        raise ConfigError(_("{}: 'net_check.country': {}").format(where, exc))
     if "clash_tun" in value or "clash_global" in value:
         # 新字段优先；同时残留的旧字段 clash 忽略。
         flags = []
         for key in ("clash_tun", "clash_global"):
             flag = value.get(key, False)
             if not isinstance(flag, bool):
-                raise ConfigError("{}: 'net_check.{}' must be true or false".format(where, key))
+                raise ConfigError(_("{}: 'net_check.{}' must be true or false").format(where, key))
             flags.append(flag)
         return NetCheck(level, country, flags[0], flags[1])
     # 旧写法 "clash": true 表示 TUN 与全局都要求（与 multi-codex 拆分前的配置兼容）。
     clash = value.get("clash", False)
     if not isinstance(clash, bool):
-        raise ConfigError("{}: 'net_check.clash' must be true or false".format(where))
+        raise ConfigError(_("{}: 'net_check.clash' must be true or false").format(where))
     return NetCheck(level, country, clash, clash)
 
 
 def check_local_index_path(path: object) -> str:
     """本地产物清单路径必须是单行的绝对路径或 ~ 开头：相对路径会随运行目录变，结果不可预期。"""
     if not isinstance(path, str) or not path or "\n" in path or "\r" in path or "\0" in path:
-        raise ValueError("must be a non-empty single-line string")
+        raise ValueError(_("must be a non-empty single-line string"))
     if not (os.path.isabs(path) or path == "~" or path.startswith("~/") or path.startswith("~" + os.sep)):
-        raise ValueError("{!r} must be an absolute path or start with ~".format(path))
+        raise ValueError(_("{!r} must be an absolute path or start with ~").format(path))
     return path
 
 
@@ -719,16 +720,16 @@ def _parse_local_artifacts(value: object, source: str) -> List[str]:
     if value is None:
         return []
     if not isinstance(value, dict):
-        raise ConfigError("{}: 'local_artifacts' must be an object".format(source))
+        raise ConfigError(_("{}: 'local_artifacts' must be an object").format(source))
     indexes = value.get("indexes", [])
     if not isinstance(indexes, list):
-        raise ConfigError("{}: 'local_artifacts.indexes' must be a list".format(source))
+        raise ConfigError(_("{}: 'local_artifacts.indexes' must be a list").format(source))
     result: List[str] = []
     for item in indexes:
         try:
             result.append(check_local_index_path(item))
         except ValueError as exc:
-            raise ConfigError("{}: 'local_artifacts.indexes': {}".format(source, exc))
+            raise ConfigError(_("{}: 'local_artifacts.indexes': {}").format(source, exc))
     return result
 
 
@@ -736,12 +737,12 @@ def _parse_clash_api(value: object, source: str) -> Optional[ClashApi]:
     if value is None:
         return None
     if not isinstance(value, dict):
-        raise ConfigError("{}: 'clash_api' must be an object".format(source))
+        raise ConfigError(_("{}: 'clash_api' must be an object").format(source))
     try:
         address = normalize_clash_address(value.get("address"))
     except ValueError as exc:
-        raise ConfigError("{}: 'clash_api.address': {}".format(source, exc))
+        raise ConfigError(_("{}: 'clash_api.address': {}").format(source, exc))
     secret = value.get("secret", "")
     if not isinstance(secret, str) or "\n" in secret or "\r" in secret:
-        raise ConfigError("{}: 'clash_api.secret' must be a single-line string".format(source))
+        raise ConfigError(_("{}: 'clash_api.secret' must be a single-line string").format(source))
     return ClashApi(address, secret)

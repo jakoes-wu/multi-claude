@@ -21,6 +21,7 @@ import sys
 import time
 from typing import List, Optional
 
+from .i18n import _
 from . import accounts, launcher, platform, shared
 from .actions import error, info, warn
 from .config import IDENTITY_DEFAULT, PROXY_INHERIT, Account, Config, load_config, normalize_proxy
@@ -78,9 +79,9 @@ def load_journal() -> Optional[dict]:
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as exc:
-        raise JournalError("cannot read the migration journal {}: {}".format(path, exc))
+        raise JournalError(_("cannot read the migration journal {}: {}").format(path, exc))
     if not isinstance(journal, dict) or any(not isinstance(journal.get(key), str) for key in _JOURNAL_KEYS):
-        raise JournalError("the migration journal {} is incomplete".format(path))
+        raise JournalError(_("the migration journal {} is incomplete").format(path))
     return journal
 
 
@@ -156,7 +157,7 @@ def migrate_default(name: str, source: Optional[str], force_copy: bool, keep_bac
     mode = MODE_COPY if force_copy or not _same_device(source_path, root) else MODE_RENAME
     backup = "{}.multi-claude-bak.{}".format(source_path, time.strftime("%Y%m%d_%H%M%S"))
     if dry_run:
-        info("(dry-run) would move {} to {} using {} mode and leave a link at {}".format(
+        info(_("(dry-run) would move {} to {} using {} mode and leave a link at {}").format(
             source_path, target_path, mode, source_path))
         return accounts.EXIT_OK
 
@@ -178,7 +179,7 @@ def migrate_default(name: str, source: Optional[str], force_copy: bool, keep_bac
     }
     _save_journal(journal)
     _test_hook("journal-planned")
-    info("migrating {} to {} ({} mode)".format(source_path, target_path, mode))
+    info(_("migrating {} to {} ({} mode)").format(source_path, target_path, mode))
     return _run(journal)
 
 
@@ -192,16 +193,16 @@ def _check_environment(source_path: str) -> int:
     config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
     if config_dir:
         if os.path.realpath(config_dir) == os.path.realpath(source_path):
-            error("CLAUDE_CONFIG_DIR in this shell points to {}; run `{}` "
-                  "and rerun".format(source_path, _UNSET_CONFIG_DIR), phase="precheck", path=source_path)
-            print("  pid={} command=multi-claude usage=config-dir path={}".format(os.getpid(), config_dir),
+            error(_("CLAUDE_CONFIG_DIR in this shell points to {}; run `{}` "
+                    "and rerun").format(source_path, _UNSET_CONFIG_DIR), phase="precheck", path=source_path)
+            print("  pid={} command=multi-claude usage=config-dir path={}".format(os.getpid(), config_dir),  # i18n: keep
                   file=sys.stderr)
             return accounts.EXIT_BUSY
-        warn("CLAUDE_CONFIG_DIR is set to {}; running `claude` directly in this shell uses that "
-             "directory, not {}".format(config_dir, source_path))
+        warn(_("CLAUDE_CONFIG_DIR is set to {}; running `claude` directly in this shell uses that "
+               "directory, not {}").format(config_dir, source_path))
     for variable in ("CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CODE_CUSTOM_OAUTH_URL"):
         if variable in os.environ:
-            warn("{} is set in this shell; it changes where `claude` looks for the login".format(variable))
+            warn(_("{} is set in this shell; it changes where `claude` looks for the login").format(variable))
     warn_isolation_env()
     return accounts.EXIT_OK
 
@@ -222,11 +223,11 @@ def warn_isolation_env() -> None:
             continue
         if variable in launcher.AUTH_OVERRIDE_ENV:
             # 启动命令会清除它，影响的只是直接运行的 `claude`。
-            warn("{} is set in the environment; launchers clear it, but running `claude` "
-                 "directly uses it".format(variable))
+            warn(_("{} is set in the environment; launchers clear it, but running `claude` "
+                   "directly uses it").format(variable))
         else:
-            warn("{} is set in the environment; every account launched from this shell "
-                 "will share it".format(variable))
+            warn(_("{} is set in the environment; every account launched from this shell "
+                   "will share it").format(variable))
 
 
 def _precheck_without_journal(config: Config, config_exists: bool, name: str, source: str,
@@ -237,25 +238,25 @@ def _precheck_without_journal(config: Config, config_exists: bool, name: str, so
 
     if source_kind == KIND_LINK and entry_kind(target) != KIND_MISSING and same_target(source, target):
         if registered is not None and registered.name == name:
-            info("already migrated: {} -> {}".format(source, target))
+            info(_("already migrated: {} -> {}").format(source, target))
             return accounts.EXIT_OK
         if registered is None:
-            info("{} already links to {}; registering the account".format(source, target))
+            info(_("{} already links to {}; registering the account").format(source, target))
             return _register(config, config_exists, name, proxy, dry_run)
 
     if registered is not None:
         raise MigrationStop(accounts.EXIT_CONFLICT,
-                            "account {!r} is already registered".format(registered.name))
+                            _("account {!r} is already registered").format(registered.name))
     if source_kind == KIND_LINK:
-        raise MigrationStop(accounts.EXIT_CONFLICT, "source is a link to another location")
+        raise MigrationStop(accounts.EXIT_CONFLICT, _("source is a link to another location"))
     if source_kind == KIND_MISSING:
-        raise MigrationStop(accounts.EXIT_CONFLICT, "source does not exist")
+        raise MigrationStop(accounts.EXIT_CONFLICT, _("source does not exist"))
     if source_kind != KIND_DIR:
-        raise MigrationStop(accounts.EXIT_CONFLICT, "source is not a directory")
+        raise MigrationStop(accounts.EXIT_CONFLICT, _("source is not a directory"))
     if entry_kind(target) != KIND_MISSING:
-        raise MigrationStop(accounts.EXIT_CONFLICT, "target {} already exists".format(target))
+        raise MigrationStop(accounts.EXIT_CONFLICT, _("target {} already exists").format(target))
     if is_under(target, os.path.realpath(source)) or is_under(os.path.realpath(source), target):
-        raise MigrationStop(accounts.EXIT_CONFLICT, "source and target must not contain each other")
+        raise MigrationStop(accounts.EXIT_CONFLICT, _("source and target must not contain each other"))
 
     _check_registration_conflicts(config, config_exists, name, target, proxy)
     return None
@@ -271,7 +272,7 @@ def _check_registration_conflicts(config: Config, config_exists: bool, name: str
     if conflicts:
         for action in conflicts:
             error(action.reason, phase="precheck", path=action.path)
-        raise MigrationStop(accounts.EXIT_CONFLICT, "registration would conflict; nothing was moved")
+        raise MigrationStop(accounts.EXIT_CONFLICT, _("registration would conflict; nothing was moved"))
 
 
 def _check_default_identity(config: Config, name: str) -> None:
@@ -279,7 +280,7 @@ def _check_default_identity(config: Config, name: str) -> None:
     existing = config.default_account()
     if existing is not None and existing.name.casefold() != name.casefold():
         raise MigrationStop(accounts.EXIT_CONFLICT,
-                            "another account already has the default identity ({!r})".format(existing.name))
+                            _("another account already has the default identity ({!r})").format(existing.name))
 
 
 def _config_with_account(config: Config, name: str, proxy: Optional[str]) -> Config:
@@ -299,13 +300,13 @@ def _register(config: Config, config_exists: bool, name: str, proxy: Optional[st
 
 
 # 提示里让用户执行的命令：Windows 上按 PowerShell 写
-_UNSET_CONFIG_DIR = "Remove-Item Env:CLAUDE_CONFIG_DIR" if platform.IS_WINDOWS else "unset CLAUDE_CONFIG_DIR"
+_UNSET_CONFIG_DIR = "Remove-Item Env:CLAUDE_CONFIG_DIR" if platform.IS_WINDOWS else "unset CLAUDE_CONFIG_DIR"  # i18n: keep
 
 
 def _without_env(name: str) -> str:
     if platform.IS_WINDOWS:
-        return "$env:{}=$null; multi-claude ...".format(name)
-    return "env -u {} multi-claude ...".format(name)
+        return "$env:{}=$null; multi-claude ...".format(name)  # i18n: keep
+    return "env -u {} multi-claude ...".format(name)  # i18n: keep
 
 
 def _busy_check(source: str, command: str = "migrate-default") -> int:
@@ -320,57 +321,57 @@ def _busy_check(source: str, command: str = "migrate-default") -> int:
     if platform.CHILD_SESSION_ENV in os.environ:
         error("multi-claude is running inside a Claude Code session; run {} from a plain "
               "terminal with no Claude session".format(command), phase="busy-check", path=source)
-        print("  pid={} command=multi-claude usage=inside-claude-session path={}".format(os.getpid(), source),
+        print("  pid={} command=multi-claude usage=inside-claude-session path={}".format(os.getpid(), source),  # i18n: keep
               file=sys.stderr)
-        print("  note: {} can also be inherited by screen, tmux or programs started by Claude; if you are "
-              "sure this is not a Claude session, rerun as `{}`".format(
+        print(_("  note: {} can also be inherited by screen, tmux or programs started by Claude; if you are "
+                "sure this is not a Claude session, rerun as `{}`").format(
                   platform.CHILD_SESSION_ENV, _without_env(platform.CHILD_SESSION_ENV)), file=sys.stderr)
         return accounts.EXIT_BUSY
     try:
         busy = platform.find_busy_processes(source)
         users = platform.find_claude_users(source)
     except platform.BusyCheckError as exc:
-        error("cannot check whether {} is in use ({}); close every Claude session and rerun with "
-              "--skip-process-check to proceed anyway".format(source, exc), phase="busy-check", path=source)
+        error(_("cannot check whether {} is in use ({}); close every Claude session and rerun with "
+                "--skip-process-check to proceed anyway").format(source, exc), phase="busy-check", path=source)
         return accounts.EXIT_ERROR
     for message in users.warnings:
         warn(message)
     if users.unreadable and not platform.IS_WINDOWS:
         # Linux 上通常是已退出或不可 dump 的进程；macOS 上还包括系统隐去环境的 Apple 自带程序。
         # Windows 读不到任何进程的环境（每个进程都计入），已改为任何 Claude 进程都判占用，这条提示只是噪音。
-        info("the environment of {} process(es) could not be read, so they were not checked for "
-             "CLAUDE_CONFIG_DIR (for example, macOS hides it for Apple's own programs such as the "
-             "system shells)".format(users.unreadable))
+        info(_("the environment of {} process(es) could not be read, so they were not checked for "
+               "CLAUDE_CONFIG_DIR (for example, macOS hides it for Apple's own programs such as the "
+               "system shells)").format(users.unreadable))
     seen = {process.pid for process in busy}
     busy.extend(process for process in users.busy if process.pid == 0 or process.pid not in seen)
     if not busy:
         return accounts.EXIT_OK
-    error("{} is in use; close these processes and rerun:".format(source), phase="busy-check", path=source)
+    error(_("{} is in use; close these processes and rerun:").format(source), phase="busy-check", path=source)
     for process in busy:
-        print("  pid={} command={} usage={} path={}".format(process.pid or "-", process.command, process.usage,
+        print("  pid={} command={} usage={} path={}".format(process.pid or "-", process.command, process.usage,  # i18n: keep
                                                            process.path),
               file=sys.stderr)
     parent = os.getppid()
     parent_config = [process.path for process in busy if process.pid == parent and process.usage == "config-dir"]
     if parent_config:
-        print("  note: the shell running this command exports CLAUDE_CONFIG_DIR={}; run "
-              "`{}` first".format(parent_config[0], _UNSET_CONFIG_DIR), file=sys.stderr)
+        print(_("  note: the shell running this command exports CLAUDE_CONFIG_DIR={}; run "
+                "`{}` first").format(parent_config[0], _UNSET_CONFIG_DIR), file=sys.stderr)
     elif any(process.pid == parent for process in busy):
-        print("  note: the shell running this command has its working directory inside the source; "
-              "cd out of it first", file=sys.stderr)
+        print(_("  note: the shell running this command has its working directory inside the source; "
+                "cd out of it first"), file=sys.stderr)
     if users.stop_commands:
-        print("  every Claude account writes to {} (bridge-spawn, state/, ide/), so close all Claude sessions; "
-              "to stop background sessions run:".format(source), file=sys.stderr)
+        print(_("  every Claude account writes to {} (bridge-spawn, state/, ide/), so close all Claude sessions; "
+                "to stop background sessions run:").format(source), file=sys.stderr)
         for stop_command in users.stop_commands:
             print("    " + stop_command, file=sys.stderr)
     if platform.IS_WINDOWS:
         # Windows 读不到进程的环境，给不出逐账号的停止命令（platform.find_claude_users）
-        print("  if a background Claude session is running, stop it with: claude daemon stop --any",
+        print(_("  if a background Claude session is running, stop it with: claude daemon stop --any"),
               file=sys.stderr)
     if any(process.usage == "daemon-service" for process in busy):
-        print("  the background service is installed and launchd/systemd may restart it at any time; run "
-              "`claude daemon uninstall` first and install it again after the {}".format(
-                  "migration" if command == "migrate-default" else command), file=sys.stderr)
+        print(_("  the background service is installed and launchd/systemd may restart it at any time; run "
+                "`claude daemon uninstall` first and install it again after the {}").format(
+                  _("migration") if command == "migrate-default" else command), file=sys.stderr)
     return accounts.EXIT_BUSY
 
 
@@ -392,23 +393,23 @@ def _resume(journal: dict, name: str, source: Optional[str], force_copy: bool, k
     _enter_step("resume")
     if name.casefold() != journal["name"].casefold() or (
             source is not None and expand(source) != journal["source"]):
-        error("an unfinished migration of {!r} from {} exists; rerun `multi-claude migrate-default {}` "
-              "to finish it first".format(journal["name"], journal["source"], journal["name"]),
+        error(_("an unfinished migration of {!r} from {} exists; rerun `multi-claude migrate-default {}` "
+                "to finish it first").format(journal["name"], journal["source"], journal["name"]),
               phase="resume", path=journal_path())
         return accounts.EXIT_USAGE
     if keep_backup != journal.get("keep_backup") or (proxy is not None and
                                                      normalize_proxy(proxy) != journal.get("proxy")):
-        warn("options differ from the unfinished migration; using the recorded options "
-             "(keep_backup={}, proxy={})".format(journal.get("keep_backup"), journal.get("proxy")))
+        warn(_("options differ from the unfinished migration; using the recorded options "
+               "(keep_backup={}, proxy={})").format(journal.get("keep_backup"), journal.get("proxy")))
     if skip_process_check != bool(journal.get("skip_process_check")):
-        warn("--skip-process-check differs from the unfinished migration; using the recorded value ({})".format(
+        warn(_("--skip-process-check differs from the unfinished migration; using the recorded value ({})").format(
             bool(journal.get("skip_process_check"))))
     if force_copy and journal.get("mode") != MODE_COPY:
-        warn("--copy is ignored while resuming; the recorded mode is {}".format(journal.get("mode")))
-    info("resuming migration of {} (recorded phase: {})".format(journal["source"], journal["phase"]))
+        warn(_("--copy is ignored while resuming; the recorded mode is {}").format(journal.get("mode")))
+    info(_("resuming migration of {} (recorded phase: {})").format(journal["source"], journal["phase"]))
     if dry_run:
         state = _observe(journal)
-        info("(dry-run) current state: source={} target={} backup={}".format(*state))
+        info(_("(dry-run) current state: source={} target={} backup={}").format(*state))
         return accounts.EXIT_OK
     return _run(journal)
 
@@ -450,7 +451,7 @@ def _advance(journal: dict) -> int:
         # 第 1 行：回滚未完成，先把回滚做完，再按“没有事务记录”从头开始。
         if phase == PHASE_ROLLED_BACK:
             _finish_rollback(journal)
-            info("previous rollback finished; starting the migration again")
+            info(_("previous rollback finished; starting the migration again"))
             return migrate_default(journal["name"], journal["source"], bool(journal.get("copy")) or mode == MODE_COPY,
                                    bool(journal.get("keep_backup")), journal.get("proxy"),
                                    bool(journal.get("skip_process_check")), False)
@@ -482,7 +483,7 @@ def _advance(journal: dict) -> int:
                 continue
             if mode == MODE_COPY and phase in (PHASE_PLANNED, PHASE_COPYING):
                 # 第 7 行：复制被中断，T 不完整，删掉重来。
-                info("removing incomplete copy {}".format(journal["target"]))
+                info(_("removing incomplete copy {}").format(journal["target"]))
                 remove_path(journal["target"])
                 _set_phase(journal, PHASE_PLANNED)
                 continue
@@ -496,7 +497,7 @@ def _advance(journal: dict) -> int:
                 raise MigrationStop(accounts.EXIT_ERROR, _rebuilt_message(journal, journal["target"]))
 
         # 第 10 行：只会在人工改动后出现，不自动处理。
-        raise MigrationStop(accounts.EXIT_ERROR, "cannot determine the migration state automatically")
+        raise MigrationStop(accounts.EXIT_ERROR, _("cannot determine the migration state automatically"))
 
 
 def _file_links_after_move(config: Config, config_exists: bool, journal: dict) -> List[str]:
@@ -540,7 +541,7 @@ def _step_move(journal: dict) -> None:
     if file_items and not platform.can_create_file_link():
         # 登记账号时要建这些文件链接；数据还没动，在这里停下比搬完再失败好收拾（方案 C4）
         _delete_journal()
-        raise MigrationStop(accounts.EXIT_ERROR, shared.file_link_message("the shared file links", file_items))
+        raise MigrationStop(accounts.EXIT_ERROR, shared.file_link_message(_("the shared file links"), file_items))
 
     source, target = journal["source"], journal["target"]
     _enter_step("move")
@@ -557,7 +558,7 @@ def _step_move(journal: dict) -> None:
             # 跨设备无法 rename：先把模式写进记录再复制，中断后续跑才会按 copy 规则处理。
             journal["mode"] = MODE_COPY
             _set_phase(journal, PHASE_PLANNED)
-            info("source and target are on different file systems; switching to copy mode")
+            info(_("source and target are on different file systems; switching to copy mode"))
             return
         _test_hook("rename-target")
         _set_phase(journal, PHASE_MOVED)
@@ -576,7 +577,7 @@ def _step_move(journal: dict) -> None:
     skipped = copy_tree(source, target, on_file)
     _test_hook("copy-done")
     for rel in skipped:
-        info("skipped special file (socket/FIFO/device): {}".format(os.path.join(source, rel)))
+        info(_("skipped special file (socket/FIFO/device): {}").format(os.path.join(source, rel)))
     _verify_copy(journal)
     _set_phase(journal, PHASE_MOVED)
     _test_hook("journal-moved")
@@ -594,8 +595,8 @@ def _check_registration_conflicts_or_abandon(config: Config, config_exists: bool
 def _verify_copy(journal: dict) -> None:
     """比对 S 与 T 的清单和 SHA-256；不一致时删除 T，S 不动，返回错误。"""
     _enter_step("verify")
-    source_manifest, _ = build_manifest(journal["source"])
-    target_manifest, _ = build_manifest(journal["target"])
+    source_manifest, _unused = build_manifest(journal["source"])
+    target_manifest, _unused = build_manifest(journal["target"])
     _test_hook("verify")
     mismatched = diff_manifests(source_manifest, target_manifest)
     if mismatched:
@@ -603,8 +604,8 @@ def _verify_copy(journal: dict) -> None:
         _delete_journal()
         shown = ", ".join(mismatched[:5]) + (" ..." if len(mismatched) > 5 else "")
         raise MigrationStop(accounts.EXIT_ERROR,
-                            "copy verification failed for {} entries ({}); the copy was removed and "
-                            "the source is untouched".format(len(mismatched), shown))
+                            _("copy verification failed for {} entries ({}); the copy was removed and "
+                              "the source is untouched").format(len(mismatched), shown))
 
 
 def _step_park(journal: dict, verified_this_run: bool) -> None:
@@ -619,10 +620,10 @@ def _step_park(journal: dict, verified_this_run: bool) -> None:
         if code:
             raise MigrationStop(code)
     if not verified_this_run:
-        source_manifest, _ = build_manifest(journal["source"])
-        target_manifest, _ = build_manifest(journal["target"])
+        source_manifest, _unused = build_manifest(journal["source"])
+        target_manifest, _unused = build_manifest(journal["target"])
         if diff_manifests(source_manifest, target_manifest):
-            info("the source changed since it was copied; copying again")
+            info(_("the source changed since it was copied; copying again"))
             remove_path(journal["target"])
             _set_phase(journal, PHASE_PLANNED)
             return
@@ -660,8 +661,8 @@ def _step_register_and_cleanup(journal: dict) -> int:
     config, config_exists = load_config()
     code = _register(config, config_exists, journal["name"], journal.get("proxy"), False)
     if code != accounts.EXIT_OK:
-        raise MigrationStop(code, "data is in place but registration failed; fix the problem above "
-                                  "and rerun the same command")
+        raise MigrationStop(code, _("data is in place but registration failed; fix the problem above "
+                                    "and rerun the same command"))
     _test_hook("register")
     _set_phase(journal, PHASE_REGISTERED)
     _test_hook("journal-registered")
@@ -669,15 +670,15 @@ def _step_register_and_cleanup(journal: dict) -> int:
     backup = journal["backup"]
     if journal["mode"] == MODE_COPY and entry_kind(backup) != KIND_MISSING:
         if journal.get("keep_backup"):
-            info("backup kept at {}".format(backup))
+            info(_("backup kept at {}").format(backup))
         else:
             try:
                 remove_path(backup)
                 _test_hook("remove-backup")
             except Exception as exc:  # noqa: BLE001 —— 迁移已经完成，删备份失败只能提示，不能让流程卡住
-                warn("could not remove backup {}: {}: {}".format(backup, type(exc).__name__, exc))
+                warn(_("could not remove backup {}: {}: {}").format(backup, type(exc).__name__, exc))
     _delete_journal()
-    info("migrated {} -> {}".format(journal["source"], journal["target"]))
+    info(_("migrated {} -> {}").format(journal["source"], journal["target"]))
     return accounts.EXIT_OK
 
 
@@ -690,23 +691,23 @@ def _rollback(journal: dict) -> int:
                 and not backup_exists:
             os.rename(journal["target"], journal["source"])
             _delete_journal()
-            info("rolled back: {} restored".format(journal["source"]))
+            info(_("rolled back: {} restored").format(journal["source"]))
         elif journal["mode"] == MODE_COPY and source_state == KIND_DIR and not backup_exists:
             # park 之前失败：S 没动过，T 只是副本。
             remove_path(journal["target"])
             _delete_journal()
-            info("rolled back: removed the partial copy; {} is untouched".format(journal["source"]))
+            info(_("rolled back: removed the partial copy; {} is untouched").format(journal["source"]))
         elif journal["mode"] == MODE_COPY and source_state == KIND_MISSING and backup_exists:
             # 先写记录再动文件：回滚在任何一步中断，续跑表第 1 行都能接着做完。
             _set_phase(journal, PHASE_ROLLED_BACK)
             _test_hook("journal-rolled-back")
             _finish_rollback(journal)
-            info("rolled back: {} restored from backup".format(journal["source"]))
+            info(_("rolled back: {} restored from backup").format(journal["source"]))
         else:
-            info("no automatic rollback in this state; rerun the same command to continue")
+            info(_("no automatic rollback in this state; rerun the same command to continue"))
             _print_state(journal)
     except Exception as exc:  # noqa: BLE001 —— 回滚失败必须保留事务记录并报告现场
-        error("rollback failed: {}: {}".format(type(exc).__name__, exc), phase="rollback",
+        error(_("rollback failed: {}: {}").format(type(exc).__name__, exc), phase="rollback",
               path=journal["source"])
         if platform.is_sharing_violation(exc):
             print("  " + platform.in_use_message(getattr(exc, "filename", None) or journal["source"], exc),
@@ -727,16 +728,16 @@ def _finish_rollback(journal: dict) -> None:
         os.rename(backup, source)
         _test_hook("rollback-restore")
     if entry_kind(source) != KIND_DIR or entry_kind(backup) != KIND_MISSING:
-        raise MigrationStop(accounts.EXIT_ERROR, "cannot finish the rollback automatically")
+        raise MigrationStop(accounts.EXIT_ERROR, _("cannot finish the rollback automatically"))
     remove_path(target)
     _test_hook("rollback-remove-target")
     _delete_journal()
 
 
 def _rebuilt_message(journal: dict, data_location: str) -> str:
-    return ("{} was recreated by another process while migrating. The complete data is in {}. "
-            "Close the process that recreated it, move the recreated {} away, and rerun "
-            "`multi-claude migrate-default {}`.").format(
+    return (_("{} was recreated by another process while migrating. The complete data is in {}. "
+              "Close the process that recreated it, move the recreated {} away, and rerun "
+              "`multi-claude migrate-default {}`.")).format(
                 journal["source"], data_location, journal["source"], journal["name"])
 
 
@@ -744,15 +745,15 @@ def _print_state(journal: dict) -> None:
     """报告现场：S、T、B 的当前状态，事务记录位置，以及放弃迁移时的手工收尾步骤。"""
     source_state, target_exists, backup_exists = _observe(journal)
     lines = [
-        "  source {}: {}".format(journal["source"], source_state),
-        "  target {}: {}".format(journal["target"], "exists" if target_exists else "missing"),
-        "  backup {}: {}".format(journal["backup"], "exists" if backup_exists else "missing"),
-        "  journal {} (phase {})".format(journal_path(), journal.get("phase")),
+        _("  source {}: {}").format(journal["source"], source_state),
+        _("  target {}: {}").format(journal["target"], _("exists") if target_exists else _("missing")),
+        _("  backup {}: {}").format(journal["backup"], _("exists") if backup_exists else _("missing")),
+        _("  journal {} (phase {})").format(journal_path(), journal.get("phase")),
     ]
     if entry_kind(journal_path()) != KIND_MISSING:
         data = journal["backup"] if backup_exists else journal["target"]
-        lines.append("  to abandon this migration: make sure the complete data in {} is back at {}, "
-                     "then delete {}".format(data, journal["source"], journal_path()))
+        lines.append(_("  to abandon this migration: make sure the complete data in {} is back at {}, "
+                       "then delete {}").format(data, journal["source"], journal_path()))
     print("\n".join(lines), file=sys.stderr)
 
 
@@ -760,7 +761,7 @@ def pending_journal_notice() -> Optional[str]:
     journal = load_journal()
     if journal is None:
         return None
-    return "an unfinished migration exists; rerun `multi-claude migrate-default {}` to finish it".format(
+    return _("an unfinished migration exists; rerun `multi-claude migrate-default {}` to finish it").format(
         journal.get("name"))
 
 

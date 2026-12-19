@@ -7,9 +7,9 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from multi_claude.config import normalize_proxy, validate_env_key, validate_name  # noqa: E402
+from helpers import CliTestCase  # noqa: E402  固定英文，必须早于 multi_claude 导入
 
-from helpers import CliTestCase  # noqa: E402
+from multi_claude.config import normalize_proxy, validate_env_key, validate_name  # noqa: E402
 
 REJECTED_KEYS = ("CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CODE_CUSTOM_OAUTH_URL", "HOME",
                  "USER", "https_proxy", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "MCP_CLIENT_SECRET",

@@ -173,7 +173,7 @@ def scan_file(path: str, project: str, relpath: str, expected_prefix: Optional[T
 def _scan_handle(handle, project: str, relpath: str, expected_prefix: Optional[Tuple[int, str]],
                  start: int, uses: Optional[Dict[str, dict]]) -> ScanResult:
     if start > 0 and expected_prefix is not None:
-        raise ValueError("expected_prefix must be None when start > 0")
+        raise ValueError("expected_prefix must be None when start > 0")  # i18n: keep
     session_id = relpath.split("/", 1)[0]
     if session_id.endswith(".jsonl"):
         session_id = session_id[:-len(".jsonl")]
@@ -278,22 +278,22 @@ def _publish_to_json(publish: Publish) -> list:
 def _publish_from_json(raw) -> Publish:
     """缓存里的一条发布；字段个数或类型不对抛 ValueError（该文件的缓存作废）。"""
     if not isinstance(raw, list) or len(raw) != len(Publish._fields):
-        raise ValueError("bad publish")
+        raise ValueError("bad publish")  # i18n: keep
     url, title, path, audience, description, stamp, cwd, project, relpath, session_id, offset, record_id = raw
     for value in (url, title, description, project, relpath, session_id, record_id):
         if not isinstance(value, str):
-            raise ValueError("bad publish")
+            raise ValueError("bad publish")  # i18n: keep
     for value in (path, audience, cwd, stamp):
         if value is not None and not isinstance(value, str):
-            raise ValueError("bad publish")
+            raise ValueError("bad publish")  # i18n: keep
     if not isinstance(offset, int) or isinstance(offset, bool):
-        raise ValueError("bad publish")
+        raise ValueError("bad publish")  # i18n: keep
     if offset < 0:
-        raise ValueError("bad publish")
+        raise ValueError("bad publish")  # i18n: keep
     timestamp = datetime.fromisoformat(stamp) if stamp is not None else None
     # 排序时与带时区的时间比较，不带时区会抛 TypeError
     if timestamp is not None and timestamp.tzinfo is None:
-        raise ValueError("bad publish")
+        raise ValueError("bad publish")  # i18n: keep
     return Publish(url, title, path, audience, description, timestamp, cwd, project, relpath, session_id,
                    offset, record_id)
 
@@ -316,22 +316,22 @@ class _CacheEntry(NamedTuple):
 
 def _entry_from_json(raw) -> _CacheEntry:
     if not isinstance(raw, dict):
-        raise ValueError("bad entry")
+        raise ValueError("bad entry")  # i18n: keep
     numbers = [raw.get(key) for key in ("dev", "ino", "size", "mtime_ns", "scanned_ns", "end")]
     if any(not isinstance(value, int) or isinstance(value, bool) or value < 0 for value in numbers):
-        raise ValueError("bad entry")
+        raise ValueError("bad entry")  # i18n: keep
     head, tail, uses, publishes, prefix = (raw.get(key) for key in ("head", "tail", "uses", "publishes", "prefix"))
     if not isinstance(head, str) or not isinstance(tail, str) or not isinstance(uses, dict):
-        raise ValueError("bad entry")
+        raise ValueError("bad entry")  # i18n: keep
     if not all(isinstance(value, dict) and isinstance(value.get("description"), str) for value in uses.values()):
-        raise ValueError("bad entry")
+        raise ValueError("bad entry")  # i18n: keep
     if not isinstance(publishes, list):
-        raise ValueError("bad entry")
+        raise ValueError("bad entry")  # i18n: keep
     if prefix is not None:
         if not (isinstance(prefix, list) and len(prefix) == 3 and isinstance(prefix[0], int)
                 and not isinstance(prefix[0], bool) and prefix[0] >= 0
                 and isinstance(prefix[1], str) and isinstance(prefix[2], bool)):
-            raise ValueError("bad entry")
+            raise ValueError("bad entry")  # i18n: keep
         prefix = (prefix[0], prefix[1], prefix[2])
     return _CacheEntry(*numbers, head, tail, dict(uses), [_publish_from_json(item) for item in publishes], prefix)
 

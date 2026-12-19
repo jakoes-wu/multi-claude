@@ -22,6 +22,7 @@ import time
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
 
+from .i18n import _
 from . import __version__, accounts, platform, usage
 from .actions import error, info, warn
 from .config import Account, Config
@@ -52,15 +53,15 @@ def export_account(config: Config, account: Account, out_path: str) -> int:
     """把账号配置写成 out_path（.tar.gz，0600）。out_path 已存在（含断开的软链）时退出 3，不覆盖。"""
     # 按原始写法检查目录项是否存在：先 resolve 会让断开的软链“消失”，进而写穿到链接目标。
     if os.path.lexists(out_path):
-        error("{} already exists; nothing was written".format(out_path), phase="export", path=out_path)
+        error(_("{} already exists; nothing was written").format(out_path), phase="export", path=out_path)
         return accounts.EXIT_CONFLICT
     parent = os.path.dirname(out_path) or "."
     if not os.path.isdir(parent):
-        error("directory {} does not exist".format(parent), phase="export", path=out_path)
+        error(_("directory {} does not exist").format(parent), phase="export", path=out_path)
         return accounts.EXIT_ERROR
     directory = accounts.account_dir(config, account.name)
     if not os.path.isdir(directory):
-        error("account directory does not exist: {}".format(directory), phase="export")
+        error(_("account directory does not exist: {}").format(directory), phase="export")
         return accounts.EXIT_ERROR
 
     exported: List[str] = []
@@ -78,16 +79,16 @@ def export_account(config: Config, account: Account, out_path: str) -> int:
                     continue
                 if kind == KIND_LINK:
                     # 共享条目是指向共享目录的软链：两个账号本来就读同一份，不属于这个账号自己的配置。
-                    info("skip {} (link)".format(item))
+                    info(_("skip {} (link)").format(item))
                     continue
                 if kind not in (KIND_FILE, KIND_DIR):
                     continue
                 skipped_links[item] = _add_tree(tar, source, "{}/{}".format(ITEMS_DIR, item))
                 exported.append(item)
-                info("export {}".format(item))
+                info(_("export {}").format(item))
             if servers is not None:
                 _add_bytes(tar, MCP_FILE, _json_bytes(servers))
-                info("export mcpServers ({})".format(", ".join(sorted(servers)) or "none"))
+                info(_("export mcpServers ({})").format(", ".join(sorted(servers)) or _("none")))
             manifest = {"format": FORMAT, "version": VERSION, "multi_claude": __version__,
                         "created": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                         "source_account": account.name, "items": exported,
@@ -100,12 +101,12 @@ def export_account(config: Config, account: Account, out_path: str) -> int:
             os.unlink(tmp_path)
     for item, count in skipped_links.items():
         if count:
-            info("skipped {} link(s) or special file(s) inside {}".format(count, item))
-    info("wrote {}".format(out_path))
+            info(_("skipped {} link(s) or special file(s) inside {}").format(count, item))
+    info(_("wrote {}").format(out_path))
     secrets = _secret_keys(os.path.join(directory, "settings.json") if "settings.json" in exported else None,
                            servers)
     if secrets:
-        warn("{} contains values under keys that look like secrets: {}; keep it private".format(
+        warn(_("{} contains values under keys that look like secrets: {}; keep it private").format(
             out_path, ", ".join(secrets)))
     return accounts.EXIT_OK
 
@@ -121,7 +122,7 @@ def _create_temp(parent: str):
         if hasattr(os, "fchmod"):
             os.fchmod(fd, 0o600)
         return path, fd
-    raise OSError("cannot create a temporary file in {}".format(parent))
+    raise OSError(_("cannot create a temporary file in {}").format(parent))
 
 
 def _publish(tmp_path: str, out_path: str) -> None:
@@ -129,11 +130,11 @@ def _publish(tmp_path: str, out_path: str) -> None:
     try:
         os.link(tmp_path, out_path)
     except FileExistsError:
-        raise OSError("{} appeared while exporting; nothing was written".format(out_path))
+        raise OSError(_("{} appeared while exporting; nothing was written").format(out_path))
     except OSError:
         # 不支持硬链接的文件系统（如 exFAT）：再检查一次后改名
         if os.path.lexists(out_path):
-            raise OSError("{} appeared while exporting; nothing was written".format(out_path))
+            raise OSError(_("{} appeared while exporting; nothing was written").format(out_path))
         platform.retry_on_sharing_violation(os.replace, tmp_path, out_path)
         return
     os.unlink(tmp_path)
@@ -200,7 +201,7 @@ def _read_mcp_servers(path: str) -> Optional[dict]:
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as exc:
-        warn("cannot read {} ({}); MCP servers are not exported".format(path, exc))
+        warn(_("cannot read {} ({}); MCP servers are not exported").format(path, exc))
         return None
     servers = data.get("mcpServers") if isinstance(data, dict) else None
     return servers if isinstance(servers, dict) else None
@@ -241,7 +242,7 @@ class _Plan:
 def import_account(config: Config, account: Account, archive: str, force: bool, dry_run: bool) -> int:
     directory = accounts.account_dir(config, account.name)
     if not os.path.isdir(directory):
-        error("account directory does not exist: {}".format(directory), phase="import")
+        error(_("account directory does not exist: {}").format(directory), phase="import")
         return accounts.EXIT_ERROR
     _remove_leftover_staging(directory)
     staging = tempfile.mkdtemp(prefix=".multi-claude-import.", dir=directory)
@@ -262,12 +263,12 @@ def import_account(config: Config, account: Account, archive: str, force: bool, 
             if not force:
                 for line in plan.conflicts:
                     error(line, phase="import")
-            info("nothing was changed{}".format("" if plan.blocked else " (use --force to back up and replace)"))
+            info(_("nothing was changed{}").format("" if plan.blocked else _(" (use --force to back up and replace)")))
             return accounts.EXIT_CONFLICT
         if dry_run:
             return accounts.EXIT_OK
         _apply(plan, directory, staging, state_path)
-        info("imported {} into {}".format(manifest.get("source_account", archive), account.name))
+        info(_("imported {} into {}").format(manifest.get("source_account", archive), account.name))
         return accounts.EXIT_OK
     finally:
         shutil.rmtree(staging, ignore_errors=True)
@@ -290,27 +291,27 @@ def _extract(archive: str, staging: str) -> dict:
     try:
         tar = tarfile.open(archive, "r:gz")
     except (OSError, tarfile.TarError) as exc:
-        raise BundleError("cannot read {}: {}".format(archive, exc))
+        raise BundleError(_("cannot read {}: {}").format(archive, exc))
     with tar:
         try:
             members = tar.getmembers()
         except (OSError, tarfile.TarError) as exc:
-            raise BundleError("cannot read {}: {}".format(archive, exc))
+            raise BundleError(_("cannot read {}: {}").format(archive, exc))
         if len(members) > MAX_MEMBERS:
-            raise BundleError("{} has too many entries ({})".format(archive, len(members)))
+            raise BundleError(_("{} has too many entries ({})").format(archive, len(members)))
         seen = set()
         total = 0
         for member in members:
             _check_member(member)
             if member.name in seen:
-                raise BundleError("duplicate entry in bundle: {!r}".format(member.name))
+                raise BundleError(_("duplicate entry in bundle: {!r}").format(member.name))
             seen.add(member.name)
             total += member.size if member.isfile() else 0
             if total > MAX_TOTAL_BYTES:
-                raise BundleError("{} is larger than {} MB when unpacked".format(archive, MAX_TOTAL_BYTES >> 20))
+                raise BundleError(_("{} is larger than {} MB when unpacked").format(archive, MAX_TOTAL_BYTES >> 20))
         _check_item_types(members)
         if MANIFEST not in seen:
-            raise BundleError("{} is not a multi-claude configuration bundle (no {})".format(archive, MANIFEST))
+            raise BundleError(_("{} is not a multi-claude configuration bundle (no {})").format(archive, MANIFEST))
         for member in members:
             target = os.path.join(staging, *member.name.split("/"))
             if member.isdir():
@@ -320,7 +321,7 @@ def _extract(archive: str, staging: str) -> dict:
             os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
             source = tar.extractfile(member)
             if source is None:
-                raise BundleError("cannot read {} from {}".format(member.name, archive))
+                raise BundleError(_("cannot read {} from {}").format(member.name, archive))
             with source, open(target, "wb") as handle:
                 shutil.copyfileobj(source, handle)
             os.chmod(target, 0o700 if member.mode & 0o111 else 0o600)
@@ -328,11 +329,11 @@ def _extract(archive: str, staging: str) -> dict:
         with open(os.path.join(staging, MANIFEST), "r", encoding="utf-8") as handle:
             manifest = json.load(handle)
     except (OSError, ValueError) as exc:
-        raise BundleError("invalid {}: {}".format(MANIFEST, exc))
+        raise BundleError(_("invalid {}: {}").format(MANIFEST, exc))
     if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
-        raise BundleError("{} is not a multi-claude configuration bundle".format(archive))
+        raise BundleError(_("{} is not a multi-claude configuration bundle").format(archive))
     if manifest.get("version") != VERSION:
-        raise BundleError("unsupported bundle version {!r}; upgrade multi-claude".format(manifest.get("version")))
+        raise BundleError(_("unsupported bundle version {!r}; upgrade multi-claude").format(manifest.get("version")))
     return manifest
 
 
@@ -344,9 +345,9 @@ def _check_item_types(members: List[tarfile.TarInfo]) -> None:
             continue
         item = parts[1]
         if item in FILE_ITEMS and (len(parts) != 2 or not member.isfile()):
-            raise BundleError("{} must be a single file in the bundle".format(item))
+            raise BundleError(_("{} must be a single file in the bundle").format(item))
         if item not in FILE_ITEMS and len(parts) == 2 and not member.isdir():
-            raise BundleError("{} must be a directory in the bundle".format(item))
+            raise BundleError(_("{} must be a directory in the bundle").format(item))
 
 
 def _check_member(member: tarfile.TarInfo) -> None:
@@ -355,15 +356,15 @@ def _check_member(member: tarfile.TarInfo) -> None:
     # Windows 上成员名里的冒号会被解析成盘符（C:x）或 NTFS 备用数据流（a:b），一律拒绝；POSIX 上冒号是普通字符
     if (name.startswith("/") or "\\" in name or "\x00" in name or (platform.IS_WINDOWS and ":" in name)
             or any(part in ("", ".", "..") for part in parts)):
-        raise BundleError("unsafe path in bundle: {!r}".format(name))
+        raise BundleError(_("unsafe path in bundle: {!r}").format(name))
     if not (member.isfile() or member.isdir()):
-        raise BundleError("unsupported entry in bundle (only files and directories): {!r}".format(name))
+        raise BundleError(_("unsupported entry in bundle (only files and directories): {!r}").format(name))
     if parts[0] in (MANIFEST, MCP_FILE):
         if len(parts) != 1 or not member.isfile():
-            raise BundleError("unexpected entry in bundle: {!r}".format(name))
+            raise BundleError(_("unexpected entry in bundle: {!r}").format(name))
         return
     if parts[0] != ITEMS_DIR or len(parts) < 2 or parts[1] not in ITEMS:
-        raise BundleError("unexpected entry in bundle: {!r}".format(name))
+        raise BundleError(_("unexpected entry in bundle: {!r}").format(name))
 
 
 def _plan_import(directory: str, staging: str, state_path: str) -> Optional[_Plan]:
@@ -378,30 +379,30 @@ def _plan_import(directory: str, staging: str, state_path: str) -> Optional[_Pla
         if kind == KIND_MISSING:
             plan.items.append((item, "create"))
         elif kind == KIND_LINK:
-            plan.blocked.append("{} is a shared link in this account; turn sharing off for it first "
-                                "(multi-claude set NAME --shared-exclude {})".format(item, item))
+            plan.blocked.append(_("{} is a shared link in this account; turn sharing off for it first "
+                                  "(multi-claude set NAME --shared-exclude {})").format(item, item))
         elif _tree_digest(staged) == _tree_digest(target):
             plan.items.append((item, "unchanged"))
         else:
             plan.items.append((item, "replace"))
-            plan.conflicts.append("{} already exists with different content".format(item))
+            plan.conflicts.append(_("{} already exists with different content").format(item))
     staged_mcp = os.path.join(staging, MCP_FILE)
     if os.path.exists(staged_mcp):
         try:
             with open(staged_mcp, "r", encoding="utf-8") as handle:
                 servers = json.load(handle)
         except (OSError, ValueError) as exc:
-            error("invalid {} in bundle: {}".format(MCP_FILE, exc), phase="import")
+            error(_("invalid {} in bundle: {}").format(MCP_FILE, exc), phase="import")
             return None
         if not isinstance(servers, dict):
-            error("invalid {} in bundle".format(MCP_FILE), phase="import")
+            error(_("invalid {} in bundle").format(MCP_FILE), phase="import")
             return None
         current = _load_state(state_path)
         if current is None:
             return None
         existing = current.get("mcpServers", {})
         if not isinstance(existing, dict):
-            plan.blocked.append("mcpServers in {} is not a JSON object; fix it by hand first".format(state_path))
+            plan.blocked.append(_("mcpServers in {} is not a JSON object; fix it by hand first").format(state_path))
             return plan
         for name in sorted(servers):
             if name not in existing:
@@ -410,7 +411,7 @@ def _plan_import(directory: str, staging: str, state_path: str) -> Optional[_Pla
                 plan.servers.append((name, "unchanged"))
             else:
                 plan.servers.append((name, "replace"))
-                plan.conflicts.append("MCP server {} already exists with a different configuration".format(name))
+                plan.conflicts.append(_("MCP server {} already exists with a different configuration").format(name))
     return plan
 
 
@@ -421,21 +422,21 @@ def _load_state(path: str) -> Optional[dict]:
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as exc:
-        error("cannot read {} ({}); close Claude sessions of this account and retry".format(path, exc),
+        error(_("cannot read {} ({}); close Claude sessions of this account and retry").format(path, exc),
               phase="import", path=path)
         return None
     if not isinstance(data, dict):
-        error("{} is not a JSON object".format(path), phase="import", path=path)
+        error(_("{} is not a JSON object").format(path), phase="import", path=path)
         return None
     return data
 
 
 def _print_plan(plan: _Plan, dry_run: bool) -> None:
-    prefix = "(dry-run) " if dry_run else ""
+    prefix = "(dry-run) " if dry_run else ""  # i18n: keep
     for item, action in plan.items:
-        info("{}import {}: {}".format(prefix, item, action))
+        info(_("{}import {}: {}").format(prefix, item, action))
     for name, action in plan.servers:
-        info("{}mcp server {}: {}".format(prefix, name, action))
+        info(_("{}mcp server {}: {}").format(prefix, name, action))
 
 
 def _apply(plan: _Plan, directory: str, staging: str, state_path: str) -> None:
@@ -450,7 +451,7 @@ def _apply(plan: _Plan, directory: str, staging: str, state_path: str) -> None:
         state_path = os.path.realpath(state_path) if entry_kind(state_path) == KIND_LINK else state_path
         data = _load_state(state_path)
         if data is None:
-            raise OSError("cannot read {}".format(state_path))
+            raise OSError(_("cannot read {}").format(state_path))
     for item, action in plan.items:
         if action == "unchanged":
             continue
@@ -458,16 +459,16 @@ def _apply(plan: _Plan, directory: str, staging: str, state_path: str) -> None:
         if action == "replace":
             backup = _backup_name(target, stamp)
             platform.retry_on_sharing_violation(os.rename, target, backup)
-            info("backup: {}".format(backup))
+            info(_("backup: {}").format(backup))
         platform.retry_on_sharing_violation(os.replace, os.path.join(staging, ITEMS_DIR, item), target)
     if data is None:
         return
-    warn("Claude sessions of this account that are running keep their own copy of {} and may overwrite "
-         "the imported MCP servers when they save it; restart them now".format(os.path.basename(state_path)))
+    warn(_("Claude sessions of this account that are running keep their own copy of {} and may overwrite "
+           "the imported MCP servers when they save it; restart them now").format(os.path.basename(state_path)))
     if any(action == "replace" for _name, action in changed) and os.path.exists(state_path):
         backup = _backup_name(state_path, stamp)
         shutil.copy2(state_path, backup)
-        info("backup: {}".format(backup))
+        info(_("backup: {}").format(backup))
     merged = dict(data.get("mcpServers") or {}) if isinstance(data.get("mcpServers"), dict) else {}
     for name, _action in changed:
         merged[name] = servers[name]
@@ -488,7 +489,7 @@ def _backup_name(path: str, stamp: str) -> str:
 def _tree_digest(path: str) -> Dict[str, str]:
     """文件按字节、目录按“相对路径 + 类型 + 内容”比较；不跟随软链。"""
     if entry_kind(path) == KIND_FILE:
-        return {".": "file:" + _sha256(path)}
+        return {".": "file:" + _sha256(path)}  # i18n: keep
     result = {}
     for root, dirs, files in os.walk(path):
         rel_root = os.path.relpath(root, path)
@@ -500,7 +501,7 @@ def _tree_digest(path: str) -> Dict[str, str]:
         for name in files:
             entry = os.path.join(root, name)
             key = os.path.normpath(os.path.join(rel_root, name))
-            result[key] = "file:" + _sha256(entry) if entry_kind(entry) == KIND_FILE else "other"
+            result[key] = "file:" + _sha256(entry) if entry_kind(entry) == KIND_FILE else "other"  # i18n: keep
     return result
 
 

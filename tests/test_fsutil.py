@@ -8,6 +8,10 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
+import helpers  # noqa: E402  固定英文，必须早于 multi_claude 导入
+
+helpers.SRC  # 引用一次：CI 的 pyflakes 不认 noqa，只导入不用会报错
+
 from multi_claude.fsutil import build_manifest, remove_path  # noqa: E402
 
 

@@ -64,13 +64,13 @@ def read_index(registered: str) -> IndexResult:
     except OSError as exc:
         return IndexResult([], 0, exc.strerror or str(exc))
     if len(raw) > MAX_INDEX_BYTES:
-        return IndexResult([], 0, "larger than {} MB".format(MAX_INDEX_BYTES // (1024 * 1024)))
+        return IndexResult([], 0, "larger than {} MB".format(MAX_INDEX_BYTES // (1024 * 1024)))  # i18n: keep
     try:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
-        return IndexResult([], 0, "not valid JSON")
+        return IndexResult([], 0, "not valid JSON")  # i18n: keep
     if not isinstance(data, dict) or not isinstance(data.get("items"), list):
-        return IndexResult([], 0, "no 'items' list")
+        return IndexResult([], 0, "no 'items' list")  # i18n: keep
     index_dir = os.path.dirname(os.path.abspath(path))
     base = data.get("base")
     if base is None:
@@ -78,7 +78,7 @@ def read_index(registered: str) -> IndexResult:
     elif isinstance(base, str) and base:
         base_dir = _resolve(base, index_dir)
     else:
-        return IndexResult([], 0, "'base' must be a non-empty string")
+        return IndexResult([], 0, "'base' must be a non-empty string")  # i18n: keep
     items: List[LocalArtifact] = []
     skipped = 0
     for item in data["items"]:

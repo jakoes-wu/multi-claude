@@ -14,6 +14,7 @@ restore 删掉软链、把 T 原样改名回 S，再注销账号（与 remove �
 import os
 from typing import Optional
 
+from .i18n import _
 from . import accounts, migrate, platform
 from .actions import error, info
 from .config import IDENTITY_DEFAULT, Config, load_config
@@ -31,7 +32,7 @@ def restore(name: str, skip_process_check: bool, dry_run: bool) -> int:
     """restore 入口；返回值沿用 cli 的退出码契约（0/1/2/3/4）。"""
     if migrate.load_journal() is not None:
         # _blocked_by_migration 对 --dry-run 放行；半迁移状态下的计划没有意义，dry-run 也拒绝。
-        error("finish the unfinished migration before running `restore`", phase="restore")
+        error(_("finish the unfinished migration before running `restore`"), phase="restore")
         return accounts.EXIT_ERROR
     config, config_exists = load_config()
     source = accounts.default_dir()
@@ -39,14 +40,14 @@ def restore(name: str, skip_process_check: bool, dry_run: bool) -> int:
     if account is None:
         return _not_registered(config, config_exists, name, source, dry_run)
     if account.identity != IDENTITY_DEFAULT:
-        error("{} was not created by migrate-default; restore only undoes migrate-default".format(account.name),
+        error(_("{} was not created by migrate-default; restore only undoes migrate-default").format(account.name),
               phase="restore")
         return accounts.EXIT_USAGE
     target = accounts.account_dir(config, account.name)
 
     state = _classify(source, target)
     if state is None:
-        error("cannot restore automatically: {} is {} and {} is {}; nothing was changed".format(
+        error(_("cannot restore automatically: {} is {} and {} is {}; nothing was changed").format(
             source, _describe(source), target, _describe(target)), phase="restore", path=source)
         return accounts.EXIT_CONFLICT
 
@@ -59,20 +60,20 @@ def restore(name: str, skip_process_check: bool, dry_run: bool) -> int:
     if conflicts:
         for action in conflicts:
             error(action.reason, phase="restore", path=action.path)
-        info("nothing was changed")
+        info(_("nothing was changed"))
         return accounts.EXIT_CONFLICT
 
     if state in (STATE_LINKED, STATE_UNLINKED):
         if not _same_file_system(target, source):
-            error("{} and {} are on different file systems; restore by hand (see README, "
-                  "\"Undoing a migration by hand\"); nothing was changed".format(target, source),
+            error(_("{} and {} are on different file systems; restore by hand (see README, "
+                    "\"Undoing a migration by hand\"); nothing was changed").format(target, source),
                   phase="restore", path=target)
             return accounts.EXIT_CONFLICT
         if dry_run:
             if state == STATE_LINKED:
-                info("(dry-run) would remove the link {}".format(source))
-            info("(dry-run) would move {} to {}".format(target, source))
-            info("(dry-run) would unregister {} and delete its launcher".format(account.name))
+                info(_("(dry-run) would remove the link {}").format(source))
+            info(_("(dry-run) would move {} to {}").format(target, source))
+            info(_("(dry-run) would unregister {} and delete its launcher").format(account.name))
             return accounts.EXIT_OK
         if not skip_process_check:
             # 按 T 检查：B 状态下 S 已不存在，按 S 查会漏掉打开的文件、工作目录与 ide/ 锁。
@@ -81,7 +82,7 @@ def restore(name: str, skip_process_check: bool, dry_run: bool) -> int:
                 return code
         if state == STATE_LINKED:
             platform.remove_link(source)
-            info("restore: removed the link {}".format(source))
+            info(_("restore: removed the link {}").format(source))
             migrate._test_hook("restore-unlinked")
         try:
             os.rename(target, source)
@@ -89,16 +90,16 @@ def restore(name: str, skip_process_check: bool, dry_run: bool) -> int:
             if not platform.is_sharing_violation(exc):
                 raise
             return _restore_link_after_busy(state, source, target, exc)
-        info("restore: moved {} to {}".format(target, source))
+        info(_("restore: moved {} to {}").format(target, source))
         migrate._test_hook("restore-moved")
     elif dry_run:
-        info("(dry-run) would unregister {} and delete its launcher".format(account.name))
+        info(_("(dry-run) would unregister {} and delete its launcher").format(account.name))
         return accounts.EXIT_OK
 
     code = accounts.converge(config, new, config_exists=config_exists, dry_run=False,
                              orphan_scope=frozenset([account.name.casefold()]))
     if code == accounts.EXIT_OK:
-        info("restore: unregistered {}; plain `claude` uses {} again with the same login".format(
+        info(_("restore: unregistered {}; plain `claude` uses {} again with the same login").format(
             account.name, source))
     return code
 
@@ -113,7 +114,7 @@ def _restore_link_after_busy(state: str, source: str, target: str, exc: Permissi
         try:
             platform.create_link(target, source)
         except OSError as link_exc:
-            error("cannot recreate the link {} -> {}: {}; the data is still in {}".format(
+            error(_("cannot recreate the link {} -> {}: {}; the data is still in {}").format(
                 source, target, link_exc, target), phase="restore")
             return accounts.EXIT_ERROR
     return accounts.EXIT_BUSY
@@ -138,12 +139,12 @@ def _classify(source: str, target: str) -> Optional[str]:
 def _describe(path: str) -> str:
     kind = entry_kind(path)
     if kind == KIND_LINK:
-        return "a link to {}".format(platform.read_link(path))
+        return _("a link to {}").format(platform.read_link(path))
     if kind == KIND_DIR:
-        return "a directory"
+        return _("a directory")
     if kind == KIND_MISSING:
-        return "missing"
-    return "not a directory"
+        return _("missing")
+    return _("not a directory")
 
 
 def _same_file_system(target: str, source: str) -> bool:
@@ -160,9 +161,9 @@ def _not_registered(config: Config, config_exists: bool, name: str, source: str,
     （与 remove 对未登记账号的处理一致）；其余情况按“未登记”退出 1。
     """
     if entry_kind(source) != KIND_DIR or config.default_account() is not None:
-        error("account {!r} is not registered".format(name), phase="restore")
+        error(_("account {!r} is not registered").format(name), phase="restore")
         return accounts.EXIT_ERROR
-    info("{} is not registered; {} is a real directory, nothing to restore".format(name, source))
+    info(_("{} is not registered; {} is a real directory, nothing to restore").format(name, source))
     if not config_exists:
         return accounts.EXIT_OK
     # 只清理受管标记属于该名字的启动命令；用户自己的同名文件收敛不会删除。

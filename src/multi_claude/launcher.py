@@ -18,17 +18,18 @@ import shlex
 import sys
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from .i18n import _
 from . import platform
 from .config import IDENTITY_DEFAULT, NETCHECK_SKIP_ENV, PROXY_INHERIT, PROXY_OFF, PROXY_VARS
 from .fsutil import KIND_FILE, entry_kind, read_text
 
-MARKER_PREFIX = "# managed-by: multi-claude account="
+MARKER_PREFIX = "# managed-by: multi-claude account="  # i18n: keep
 LAUNCHER_PREFIX = "claude-"
 LAUNCHER_MODE = 0o755
 ACCOUNT_DIR_PREFIX = "account_dir="
 # Windows .cmd 模板的两行标记：语义与 POSIX 的两行相同，只是注释写法换成 `@rem `
-WIN_MARKER_PREFIX = "@rem managed-by: multi-claude account="
-WIN_ACCOUNT_DIR_PREFIX = "@rem account_dir="
+WIN_MARKER_PREFIX = "@rem managed-by: multi-claude account="  # i18n: keep
+WIN_ACCOUNT_DIR_PREFIX = "@rem account_dir="  # i18n: keep
 # 这几个字符在 .cmd 里无法可靠转义（引号会断开路径，% 与 ! 会被当成变量展开），出现时拒绝生成
 CMD_UNSAFE_CHARS = ('"', "%", "!", "\n", "\r")
 
@@ -128,12 +129,12 @@ def cmd_unsafe_reason(values: List[str], commands: Sequence[str] = ()) -> Option
     for value in list(values) + commands:
         for char in CMD_UNSAFE_CHARS:
             if char in value:
-                return "path {!r} contains {!r}, which cannot be written safely into a .cmd launcher".format(
+                return _("path {!r} contains {!r}, which cannot be written safely into a .cmd launcher").format(
                     value, char)
     for value in commands:
         if any(ord(char) > 127 for char in value):
-            return ("path {!r} has non-ASCII characters and no 8.3 short name, so cmd.exe cannot run it from a "
-                    ".cmd launcher; reinstall multi-claude with pipx under a path without them".format(value))
+            return (_("path {!r} has non-ASCII characters and no 8.3 short name, so cmd.exe cannot run it from a "
+                      ".cmd launcher; reinstall multi-claude with pipx under a path without them").format(value))
     return None
 
 
@@ -279,8 +280,8 @@ def variadic_warning(args: List[str]) -> Optional[str]:
     option = args[last_index].split("=", 1)[0]
     has_values = last_index < len(args) - 1 or "=" in args[last_index]
     if option in VARIADIC_OPTIONS or (option in OPTIONAL_VALUE_OPTIONS and not has_values):
-        return ("{} takes the arguments you pass to the launcher (a prompt or a subcommand) as its own "
-                "values; put another option after it".format(option))
+        return (_("{} takes the arguments you pass to the launcher (a prompt or a subcommand) as its own "
+                  "values; put another option after it").format(option))
     return None
 
 

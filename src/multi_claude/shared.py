@@ -8,6 +8,7 @@
 import os
 from typing import List, Optional
 
+from .i18n import _
 from . import platform
 from .actions import CONFLICT, CREATE, DELETE, SKIP, UNCHANGED, UPDATE, Action
 from .config import Account, Config
@@ -30,7 +31,7 @@ def plan_shared(new: Config, account: Account, account_dir: str,
     if account.shared:
         if not new.shared_dir:
             return [Action(CONFLICT, "shared-link", account_dir,
-                           "shared.dir is not configured; run `multi-claude init --shared-dir DIR`")]
+                           _("shared.dir is not configured; run `multi-claude init --shared-dir DIR`"))]
         shared_root = expand(new.shared_dir)
         for item in new.shared_items:
             if item in account.shared_exclude:
@@ -39,7 +40,7 @@ def plan_shared(new: Config, account: Account, account_dir: str,
             source = os.path.join(shared_root, item)
             if entry_kind(source) == KIND_MISSING:
                 actions.append(Action(SKIP, "shared-link", os.path.join(account_dir, item),
-                                      "not present in shared dir {}".format(shared_root), quiet=True))
+                                      _("not present in shared dir {}").format(shared_root), quiet=True))
                 continue
             desired[item] = source
 
@@ -69,10 +70,10 @@ def plan_shared(new: Config, account: Account, account_dir: str,
                                   _replace_link(source, link)))
             kept.append(item)
         else:
-            reason = "a link to another location" if kind == KIND_LINK else "a real {}".format(
-                "directory" if kind == "dir" else "file")
+            reason = _("a link to another location") if kind == KIND_LINK else _("a real {}").format(
+                _("directory") if kind == "dir" else _("file"))
             actions.append(Action(CONFLICT, "shared-link", link,
-                                  "already exists as {}".format(reason)))
+                                  _("already exists as {}").format(reason)))
 
     for item in account.managed_links:
         if item in desired:
@@ -83,12 +84,12 @@ def plan_shared(new: Config, account: Account, account_dir: str,
             continue
         if kind == KIND_LINK and (_points_to(link, old_root, item) or
                                   _points_to(link, expand(new.shared_dir) if new.shared_dir else None, item)):
-            actions.append(Action(DELETE, "shared-link", link, "sharing disabled for this item",
+            actions.append(Action(DELETE, "shared-link", link, _("sharing disabled for this item"),
                                   _unlink(link)))
         else:
             # 用户已把它换成了别的东西，不再归本工具管理；从名单里移除，但不动它。
             actions.append(Action(SKIP, "shared-link", link,
-                                  "no longer the link multi-claude created; left untouched"))
+                                  _("no longer the link multi-claude created; left untouched")))
 
     # 保持与 shared_items 相同的顺序，便于人工阅读 config.json。
     order = {item: index for index, item in enumerate(new.shared_items)}
@@ -103,7 +104,7 @@ def plan_remove_links(account: Account, account_dir: str, shared_dir: Optional[s
     for item in account.managed_links:
         link = os.path.join(account_dir, item)
         if entry_kind(link) == KIND_LINK and _points_to(link, root, item):
-            actions.append(Action(DELETE, "shared-link", link, "account removed", _unlink(link)))
+            actions.append(Action(DELETE, "shared-link", link, _("account removed"), _unlink(link)))
     return actions
 
 
@@ -131,8 +132,8 @@ def file_link_items(config: Config) -> List[str]:
 
 
 def file_link_message(what: str, items: List[str]) -> str:
-    return ("cannot create {} on Windows: {}; or exclude {} with `multi-claude set NAME --shared-exclude ITEM`; "
-            "nothing was changed".format(what, platform.LINK_PERMISSION_HINT, ", ".join(items)))
+    return (_("cannot create {} on Windows: {}; or exclude {} with `multi-claude set NAME --shared-exclude ITEM`; "
+              "nothing was changed").format(what, platform.link_permission_hint(), ", ".join(items)))
 
 
 def _create_link(source: str, link: str):

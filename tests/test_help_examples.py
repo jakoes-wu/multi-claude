@@ -102,7 +102,7 @@ def parse_like_main(words):
 class HelpExamplesTest(unittest.TestCase):
     def test_e1_every_subcommand_has_examples(self):
         names = list(subparsers())
-        self.assertEqual(len(names), 30)
+        self.assertEqual(len(names), 31)  # 0.24.0 加了 lang
         for name in names:
             with self.subTest(command=name):
                 self.assertTrue(example_commands(help_text(name)))

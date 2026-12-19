@@ -35,6 +35,7 @@ import urllib.request
 from datetime import datetime
 from typing import Callable, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple
 
+from .i18n import _
 from . import __version__, accounts, identity, platform, refresh
 from .config import IDENTITY_DEFAULT, Account, Config
 from .env import account_env
@@ -205,8 +206,8 @@ def _settle(names: List[str], gate: "_CommitGate", interrupts: _Interrupts) -> N
     if interrupts.any and committing and not interrupts.warned:
         interrupts.warned = True
         try:
-            print("[multi-claude] saving the renewed login of {}; press Ctrl-C again to quit anyway "
-                  "(that login may then be lost)".format(", ".join(committing)), file=sys.stderr)
+            print(_("[multi-claude] saving the renewed login of {}; press Ctrl-C again to quit anyway "
+                    "(that login may then be lost)").format(", ".join(committing)), file=sys.stderr)
         except (OSError, ValueError):
             # 终端已经关掉（SIGHUP）或管道对端已退出：提示打不出去，但等待必须照常进行。
             pass
@@ -435,11 +436,11 @@ def _resolve_proxy(env: Mapping[str, str], host: str) -> Optional[_Proxy]:
         return None
     parts = urllib.parse.urlsplit(value)
     if parts.scheme != "http" or not parts.hostname or parts.port is None:
-        raise ValueError("unsupported proxy")
+        raise ValueError(_("unsupported proxy"))
     authorization = None
     if parts.username is not None:
         userinfo = "{}:{}".format(urllib.parse.unquote(parts.username), urllib.parse.unquote(parts.password or ""))
-        authorization = "Basic " + base64.b64encode(userinfo.encode("utf-8")).decode("ascii")
+        authorization = "Basic " + base64.b64encode(userinfo.encode("utf-8")).decode("ascii")  # i18n: keep
     return _Proxy(parts.hostname, parts.port, authorization)
 
 
@@ -486,7 +487,7 @@ def send(target: urllib.parse.SplitResult, proxy: Optional[_Proxy], method: str,
 def _fetch(target: urllib.parse.SplitResult, proxy: Optional[_Proxy], access_token: str,
            socket_timeout: float) -> PlanResult:
     """用访问令牌查一次套餐，并把结果归类。"""
-    headers = {"Authorization": "Bearer " + access_token, "User-Agent": "multi-claude/" + __version__,
+    headers = {"Authorization": "Bearer " + access_token, "User-Agent": "multi-claude/" + __version__,  # i18n: keep
                "Accept": "application/json"}
     reason, status, body = send(target, proxy, "GET", headers, None, socket_timeout)
     if reason is not None:
@@ -528,7 +529,7 @@ def plan_name(result: PlanResult) -> Optional[str]:
         return "unknown"
     name = _PLAN_NAMES.get(result.organization_type, result.organization_type)
     multiplier = _MULTIPLIER_PATTERN.search(result.rate_limit_tier or "")
-    return "{} ({}x)".format(name, multiplier.group(1)) if multiplier else name
+    return "{} ({}x)".format(name, multiplier.group(1)) if multiplier else name  # i18n: keep
 
 
 def billing_name(result: PlanResult) -> Optional[str]:
@@ -546,7 +547,7 @@ def plan_cell(result: PlanResult) -> str:
     if result.status == STATUS_NO_LOGIN:
         return "-"
     # 写成 token expired：只写 expired 会被读成“订阅过期”，而过期的只是几小时有效的访问令牌。
-    return "token expired" if result.status == STATUS_EXPIRED else result.status
+    return "token expired" if result.status == STATUS_EXPIRED else result.status  # i18n: keep
 
 
 def billing_cell(result: PlanResult) -> str:
@@ -562,8 +563,8 @@ def to_dict(result: PlanResult) -> dict:
 
 def failure_text(name: str, result: PlanResult) -> str:
     """查询失败时给用户的一行说明：固定的 reason，发过请求的再带出站路径与耗时。"""
-    text = "plan lookup failed for {}: {}".format(name, result.reason)
+    text = _("plan lookup failed for {}: {}").format(name, result.reason)
     if result.route is not None:
-        text += " (via {}, {}s{})".format(result.route, result.elapsed_s,
-                                         ", {} attempts".format(result.attempts) if result.attempts > 1 else "")
+        text += _(" (via {}, {}s{})").format(result.route, result.elapsed_s,
+                                         _(", {} attempts").format(result.attempts) if result.attempts > 1 else "")
     return text
