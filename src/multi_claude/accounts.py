@@ -19,6 +19,7 @@ import json
 import os
 from typing import FrozenSet, Iterable, List, Optional, Set, Tuple, Union
 
+from .i18n import _
 from . import launcher, platform, routes, shared
 from .actions import (CONFLICT, CREATE, DELETE, SKIP, UNCHANGED, UPDATE, Action, error,
                       has_conflict, info, print_action, warn)
@@ -82,7 +83,7 @@ def plan(old: Config, new: Config, *, config_exists: bool = True,
     # 工具不会搬迁账号目录（搬了 macOS 上就会失去登录），所以已有账号时改根目录只能判冲突。
     if old.accounts and old_root != new_root:
         actions.append(Action(CONFLICT, "config", config_path(),
-                              "cannot change root from {} to {} while accounts are registered".format(
+                              _("cannot change root from {} to {} while accounts are registered").format(
                                   old_root, new_root)))
 
     planned_deletes: Set[str] = set()
@@ -92,7 +93,7 @@ def plan(old: Config, new: Config, *, config_exists: bool = True,
             # 只改了大小写：在区分大小写的文件系统上会新建另一份目录和启动命令，
             # 而旧启动命令因为按大小写不敏感匹配，既不算孤儿也不会被清理。
             actions.append(Action(CONFLICT, "config", config_path(),
-                                  "account {!r} is registered as {!r}; renaming is not supported".format(
+                                  _("account {!r} is registered as {!r}; renaming is not supported").format(
                                       account.name, old_account.name)))
             continue
         directory = os.path.join(new_root, account.dir)
@@ -101,14 +102,14 @@ def plan(old: Config, new: Config, *, config_exists: bool = True,
         actions.extend(_plan_launcher(new_bin, new, account))
         if old_account is not None and old_bin != new_bin:
             actions.extend(_plan_launcher_delete(old_bin, old_account.name, planned_deletes,
-                                                 "bin_dir changed"))
+                                                 _("bin_dir changed")))
         actions.extend(shared.plan_shared(new, account, directory, old.shared_dir,
                                           adopt=account.name.casefold() in adopt_accounts))
 
     for old_account in old.accounts.values():
         if new.find(old_account.name) is None:
             actions.extend(_plan_launcher_delete(old_bin, old_account.name, planned_deletes,
-                                                 "account removed"))
+                                                 _("account removed")))
             # 改名时新账号沿用同一个目录：共享软链仍在使用，不能当成“账号移除”删掉。
             if not any(other.dir.casefold() == old_account.dir.casefold() for other in new.accounts.values()):
                 actions.extend(shared.plan_remove_links(old_account, os.path.join(old_root, old_account.dir),
@@ -120,7 +121,7 @@ def plan(old: Config, new: Config, *, config_exists: bool = True,
                 continue
             if orphan_scope == ALL_ORPHANS or name.casefold() in orphan_scope:
                 actions.extend(_plan_launcher_delete(new_bin, name, planned_deletes,
-                                                     "orphan launcher", path=path))
+                                                     _("orphan launcher"), path=path))
 
     actions.extend(_plan_router(old, new))
 
@@ -139,10 +140,10 @@ def _plan_dir_owner_conflict(config: Config, account: Account) -> List[Action]:
             continue
         if other.dir.casefold() == account.dir.casefold():
             return [Action(CONFLICT, "config", config_path(),
-                           "account {!r} would use the directory of account {!r}".format(account.name, other.name))]
+                           _("account {!r} would use the directory of account {!r}").format(account.name, other.name))]
         if other.dir.casefold() == account.name.casefold():
             return [Action(CONFLICT, "config", config_path(),
-                           "account name {!r} is the directory of account {!r}".format(account.name, other.name))]
+                           _("account name {!r} is the directory of account {!r}").format(account.name, other.name))]
     return []
 
 
@@ -155,25 +156,25 @@ def _plan_router(old: Config, new: Config) -> List[Action]:
     new_path = routes.router_path(new.bin_dir)
     old_path = routes.router_path(old.bin_dir)
     if old_path != new_path and routes.is_router(old_path):
-        actions.append(Action(DELETE, "router", old_path, "bin_dir changed", lambda: os.unlink(old_path)))
+        actions.append(Action(DELETE, "router", old_path, _("bin_dir changed"), lambda: os.unlink(old_path)))
     if not new.routes_enabled:
         if routes.is_router(new_path):
-            actions.append(Action(DELETE, "router", new_path, "no routes configured", lambda: os.unlink(new_path)))
+            actions.append(Action(DELETE, "router", new_path, _("no routes configured"), lambda: os.unlink(new_path)))
         return actions
 
-    referenced = [(rule.account, "route {} uses account {!r}, which is not registered; run "
-                                 "`multi-claude route {} --remove` first".format(rule.path, rule.account, rule.path))
+    referenced = [(rule.account, _("route {} uses account {!r}, which is not registered; run "
+                                   "`multi-claude route {} --remove` first").format(rule.path, rule.account, rule.path))
                   for rule in new.route_rules]
     if new.route_default is not None:
-        referenced.append((new.route_default, "the default route uses account {!r}, which is not registered; "
-                                              "run `multi-claude route --no-default` first".format(new.route_default)))
+        referenced.append((new.route_default, _("the default route uses account {!r}, which is not registered; "
+                                                "run `multi-claude route --no-default` first").format(new.route_default)))
     for name, reason in referenced:
         if new.find(name) is None:
             actions.append(Action(CONFLICT, "config", config_path(), reason))
     if new.find(routes.RESERVED_ACCOUNT) is not None:
         # 账号 auto 的启动命令也叫 claude-auto，两者必然互相覆盖。
-        actions.append(Action(CONFLICT, "router", new_path, "claude-auto is the directory router; an account "
-                                                             "named 'auto' cannot coexist with routes"))
+        actions.append(Action(CONFLICT, "router", new_path, _("claude-auto is the directory router; an account "
+                                                             "named 'auto' cannot coexist with routes")))
 
     if platform.IS_WINDOWS:
         unsafe = launcher.cmd_unsafe_reason([], launcher.windows_command_paths())
@@ -185,7 +186,7 @@ def _plan_router(old: Config, new: Config) -> List[Action]:
     if kind == KIND_MISSING:
         actions.append(Action(CREATE, "router", new_path, run=_write_launcher(new_path, content)))
     elif not routes.is_router(new_path):
-        actions.append(Action(CONFLICT, "router", new_path, "already exists and is not the multi-claude router"))
+        actions.append(Action(CONFLICT, "router", new_path, _("already exists and is not the multi-claude router")))
     elif read_text(new_path) == content and os.access(new_path, os.X_OK):
         actions.append(Action(UNCHANGED, "router", new_path))
     else:
@@ -201,7 +202,7 @@ def _plan_account_dir(directory: str, account: Account, assumed: Set[str]) -> Li
         if account.identity == IDENTITY_DEFAULT:
             # default 身份的目录是迁移搬过来的原 ~/.claude，新建一个空目录只会让启动命令落到空账号。
             return [Action(CONFLICT, "account-dir", directory,
-                           "the directory of the default-identity account is missing")]
+                           _("the directory of the default-identity account is missing"))]
         return [Action(CREATE, "account-dir", directory, run=lambda: _make_private_dir(directory))]
     # 账号目录本身是软链（例如用户手工迁移后留的链接）也可以接受，只要最终指向目录。
     if kind == KIND_DIR or os.path.isdir(directory):
@@ -210,11 +211,11 @@ def _plan_account_dir(directory: str, account: Account, assumed: Set[str]) -> Li
             # 大小写不敏感的文件系统上，`add work` 会命中磁盘上的 `Work/`；启动命令却会写成 `work`，
             # 路径字符串变了，macOS 上的登录（按字符串哈希）随之失效。
             return [Action(CONFLICT, "account-dir", directory,
-                           "directory exists as {!r} (differs only in case); the launcher would use {!r}, "
-                           "which is not the path you logged in with; register it as {!r}".format(
+                           _("directory exists as {!r} (differs only in case); the launcher would use {!r}, "
+                             "which is not the path you logged in with; register it as {!r}").format(
                                actual, account.dir, actual))]
         return [Action(UNCHANGED, "account-dir", directory)]
-    return [Action(CONFLICT, "account-dir", directory, "exists but is not a directory")]
+    return [Action(CONFLICT, "account-dir", directory, _("exists but is not a directory"))]
 
 
 def _actual_entry_name(directory: str) -> Optional[str]:
@@ -259,9 +260,9 @@ def _plan_launcher(bin_dir: str, config: Config, account: Account) -> List[Actio
         return [Action(CREATE, "launcher", path, run=_write_launcher(path, content))]
     owner = launcher.managed_account(path)
     if owner is None:
-        return [Action(CONFLICT, "launcher", path, "already exists and is not managed by multi-claude")]
+        return [Action(CONFLICT, "launcher", path, _("already exists and is not managed by multi-claude"))]
     if owner.casefold() != name.casefold():
-        return [Action(CONFLICT, "launcher", path, "managed by multi-claude for account {!r}".format(owner))]
+        return [Action(CONFLICT, "launcher", path, _("managed by multi-claude for account {!r}").format(owner))]
     current = read_text(path)
     if current == content and os.access(path, os.X_OK):
         return [Action(UNCHANGED, "launcher", path)]
@@ -272,7 +273,7 @@ def _plan_launcher(bin_dir: str, config: Config, account: Account) -> List[Actio
             # 典型原因：HOME 变了而状态目录与 bin_dir 写的是绝对路径。改写这一行会让 macOS 上的
             # 钥匙串服务名变掉，账号随之“掉登录”，所以只能交给用户决定（方案 §5.1.8）。
             return [Action(CONFLICT, "launcher", path,
-                           "would change the login-bound account path ({} -> {})".format(old_dir, new_dir))]
+                           _("would change the login-bound account path ({} -> {})").format(old_dir, new_dir))]
     return [Action(UPDATE, "launcher", path, run=_write_launcher(path, content))]
 
 
@@ -289,7 +290,7 @@ def _plan_launcher_delete(bin_dir: str, name: str, planned: Set[str], reason: st
         return []
     owner = launcher.managed_account(path)
     if owner is None or owner.casefold() != name.casefold():
-        return [Action(SKIP, "launcher", path, "not managed by multi-claude for this account; left untouched")]
+        return [Action(SKIP, "launcher", path, _("not managed by multi-claude for this account; left untouched"))]
     planned.add(path)
     return [Action(DELETE, "launcher", path, reason, lambda: os.unlink(path))]
 
@@ -307,16 +308,16 @@ def execute(old: Config, new: Config, actions: List[Action], *, dry_run: bool, v
         print_action(action, dry_run=dry_run)
         printed = True
     if not printed:
-        info("nothing to change")
+        info(_("nothing to change"))
     if has_conflict(actions):
-        info("nothing was changed because of the conflicts above")
+        info(_("nothing was changed because of the conflicts above"))
         return EXIT_CONFLICT
     if dry_run:
         return EXIT_OK
     # Windows 上没有权限建文件链接时，在写配置之前就停下，免得配置已写、链接只建了一半（方案 C4）
     file_links = shared.file_links_needed(actions) if platform.IS_WINDOWS else []
     if file_links and not platform.can_create_file_link():
-        error(shared.file_link_message("the file links " + ", ".join(file_links),
+        error(shared.file_link_message(_("the file links ") + ", ".join(file_links),
                                        sorted({os.path.basename(path) for path in file_links})), phase="shared-link")
         return EXIT_ERROR
     config_action = actions[0]
@@ -333,7 +334,7 @@ def execute(old: Config, new: Config, actions: List[Action], *, dry_run: bool, v
             action.run()
         except OSError as exc:
             # 配置已经写入，重跑同一命令或 `apply` 会从这里继续收敛。
-            error("{}; rerun the command or `multi-claude apply` to finish".format(exc),
+            error(_("{}; rerun the command or `multi-claude apply` to finish").format(exc),
                   phase=action.kind, path=action.path)
             return EXIT_ERROR
     return EXIT_OK
@@ -385,15 +386,15 @@ def warn_launch_settings(config: Config, names: Optional[Iterable[str]] = None, 
     for account in selected:
         message = launcher.variadic_warning(config.effective_args(account))
         if message:
-            warn("claude-{}: {}".format(account.name, message))
+            warn("claude-{}: {}".format(account.name, message))  # i18n: keep
         if account.proxy == PROXY_INHERIT:
             continue
         invalid: List[str] = []
         for path, key in settings_proxy_overrides(config, account, invalid):
-            warn("{} sets {} in env, which overrides the proxy set by claude-{}".format(path, key, account.name))
+            warn(_("{} sets {} in env, which overrides the proxy set by claude-{}").format(path, key, account.name))
         if note_invalid:
             for path in invalid:
-                info("{} is not valid JSON; not checked for proxy overrides of claude-{}".format(
+                info(_("{} is not valid JSON; not checked for proxy overrides of claude-{}").format(
                     path, account.name))
 
 
@@ -422,7 +423,7 @@ def settings_proxy_overrides(config: Config, account: Account,
         if value is None:
             continue
         if value.lstrip().startswith("{"):
-            sources.append(("inline --settings", value))
+            sources.append((_("inline --settings"), value))
         else:
             sources.append((launcher.expand_value(value), None))
     proxy_keys = {var.upper() for var in PROXY_VARS}

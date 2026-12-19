@@ -34,7 +34,7 @@ def _main() -> None:
     loaded = os.path.dirname(os.path.abspath(multi_claude.__file__))
     if not _same_dir(loaded, package_dir):
         # 解释器的 site-packages 里另装了一份 multi_claude：继续运行就是在用另一个版本
-        sys.stderr.write("multi-claude: loaded the package from {} instead of {}; reinstall multi-claude\n".format(
+        sys.stderr.write("multi-claude: loaded the package from {} instead of {}; reinstall multi-claude\n".format(  # i18n: keep
             loaded, package_dir))
         sys.exit(1)
     runpy.run_module("multi_claude", run_name="__main__", alter_sys=True)

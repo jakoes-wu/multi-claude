@@ -40,7 +40,7 @@ def has_conflict(actions: List[Action]) -> bool:
 
 
 def print_action(action: Action, dry_run: bool = False) -> None:
-    status = action.status + (" (dry-run)" if dry_run and action.changes else "")
+    status = action.status + (" (dry-run)" if dry_run and action.changes else "")  # i18n: keep
     line = "{} {} {} {}".format(LOG_PREFIX, status, action.kind, action.path)
     if action.reason:
         line += " ({})".format(action.reason)
@@ -53,7 +53,7 @@ def info(message: str) -> None:
 
 
 def warn(message: str) -> None:
-    print("{} warning: {}".format(LOG_PREFIX, message), file=sys.stderr)
+    print("{} warning: {}".format(LOG_PREFIX, message), file=sys.stderr)  # i18n: keep
 
 
 def error(message: str, phase: Optional[str] = None, path: Optional[str] = None) -> None:

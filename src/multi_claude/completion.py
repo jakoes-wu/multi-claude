@@ -12,6 +12,7 @@ import argparse
 import re
 import shlex
 from typing import Dict, List, NamedTuple, Tuple
+from .i18n import _
 
 SHELLS = ("bash", "zsh", "fish", "powershell")
 
@@ -56,7 +57,7 @@ def _checked_words(where: str, values) -> List[str]:
     words = [str(value) for value in values]
     for word in words:
         if not SAFE_WORD.match(word):
-            raise ValueError("completion: {} value {!r} cannot be written into a completion script".format(
+            raise ValueError(_("completion: {} value {!r} cannot be written into a completion script").format(
                 where, word))
     return words
 
@@ -87,25 +88,25 @@ def value_spec(parser: argparse.ArgumentParser) -> ValueSpec:
                 if item.choices:
                     if item.nargs in ("*", "+"):
                         # 位置计数假定每个位置参数只占一个词；可重复的位置后面的序号就对不上了。
-                        raise ValueError("completion: {} positional {} takes several words".format(name, index))
-                    positional[(name, index)] = _checked_words("{} positional {}".format(name, index), item.choices)
+                        raise ValueError(_("completion: {} positional {} takes several words").format(name, index))
+                    positional[(name, index)] = _checked_words(_("{} positional {}").format(name, index), item.choices)
                 index += 1
     # 只合并解析器里真有的子命令：测试会用只含几个子命令的假解析器调用本函数。
     for key, words in EXTRA_POSITIONAL.items():
         if key[0] in commands:
-            positional.setdefault(key, _checked_words("{} positional {}".format(*key), words))
+            positional.setdefault(key, _checked_words(_("{} positional {}").format(*key), words))
     kinds = {name: list(kind_list) for name, kind_list in POSITIONAL_KINDS.items() if name in commands}
     for (name, index) in positional:
         kind_list = kinds.setdefault(name, [])
         kind_list.extend(["none"] * (index + 1 - len(kind_list)))
         if kind_list[index] not in ("fixed", "none"):
-            raise ValueError("completion: {} positional {} has choices but is marked {}".format(
+            raise ValueError(_("completion: {} positional {} has choices but is marked {}").format(
                 name, index, kind_list[index]))
         kind_list[index] = "fixed"
     for name, kind_list in kinds.items():
         for index, kind in enumerate(kind_list):
             if kind == "fixed" and (name, index) not in positional:
-                raise ValueError("completion: {} positional {} is marked fixed but has no values".format(name, index))
+                raise ValueError(_("completion: {} positional {} is marked fixed but has no values").format(name, index))
     return ValueSpec(kinds, positional, option_values)
 
 

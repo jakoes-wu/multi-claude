@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Messages, help and errors can be shown in Chinese: `multi-claude lang zh` (or
+  `MULTI_CLAUDE_LANG=zh` for one command); English stays the default and the
+  system language is not used. Column headers, status values, `--json` keys,
+  file contents and the `network check failed` phrase stay in English. Help
+  text and the network check failure message are aligned by display width.
+
 ## [0.23.0] - 2026-12-18
 
 ### Changed

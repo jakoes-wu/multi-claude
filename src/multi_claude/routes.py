@@ -20,8 +20,8 @@ from .fsutil import KIND_FILE, KIND_MISSING, entry_kind, expand, read_text
 ROUTER_NAME = "claude-auto"
 # 与账号启动命令的标记（`# managed-by: multi-claude account=`）不同前缀：launcher.managed_account
 # 不认它，apply 的孤儿清理就不会把它当成账号启动命令删掉；反之路由计划也只认这一行。
-ROUTER_MARKER = "# managed-by: multi-claude router"
-WIN_ROUTER_MARKER = "@rem managed-by: multi-claude router"
+ROUTER_MARKER = "# managed-by: multi-claude router"  # i18n: keep
+WIN_ROUTER_MARKER = "@rem managed-by: multi-claude router"  # i18n: keep
 # 与路由入口同名的账号：两者的文件都是 <bin_dir>/claude-auto，不能共存。
 RESERVED_ACCOUNT = "auto"
 

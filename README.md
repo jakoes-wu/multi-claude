@@ -258,7 +258,7 @@ Limits:
 - **The VS Code extension and plain `claude` are not covered.** `multi-claude code` checks once before opening VS Code.
 - **Only the launcher and the account's `settings.json` are read.** `--settings` in fixed or command-line arguments, managed settings and a project's `.claude/settings*.json` can change the proxy without the check knowing. A `MULTI_CLAUDE_SKIP_NETCHECK` written into a settings file `env` block reaches Claude Code but is not removed by multi-claude.
 - On POSIX the checked launcher runs `multi-claude netgate NAME` first (from `/`), so `multi-claude` must be on `PATH` (exit 127 otherwise) and the launcher reads `config.json` when it runs: with a different `XDG_CONFIG_HOME` it reports that the account is not registered. After upgrading, open a new terminal: an older `multi-claude` still first on `PATH` does not know `netgate`, and a checked launcher then refuses to start with exit code 2.
-- Exit code 5 can also come from Claude Code itself; look for `network check failed` on stderr.
+- Exit code 5 can also come from Claude Code itself; look for `network check failed` on stderr (kept in English when messages are in Chinese).
 
 ### Environment variables and arguments
 
@@ -563,6 +563,18 @@ Notes:
 - On macOS the `code` command passes the whole environment to `open --env`, so the values are briefly visible in the process list.
 - Verified with VS Code 1.139.1 and Claude Code extension 2.1.286 on macOS; `code` prints a warning because it relies on undocumented behaviour. It needs the `code` command on `PATH` (in VS Code: "Shell Command: Install 'code' command in PATH").
 
+### Language of messages
+
+Messages, help and errors are in English by default. `multi-claude lang zh` switches them to Chinese for every later command on this machine; `multi-claude lang en` switches back, and `multi-claude lang` shows the current language and what set it. `MULTI_CLAUDE_LANG=en` or `zh` overrides the setting for one command or shell. The system language is not used.
+
+Some text stays in English: column headers, status values, `--json` keys (the `message` of `doctor --json` follows the language; scripts that read `id` and `level` are not affected), anything written into files (launchers, shell profiles, `config.json`), the error printed by a launcher when `multi-claude` itself cannot run, and the `network check failed` phrase of the pre-launch network check, so scripts that look for it keep working.
+
+```sh
+multi-claude lang zh               # Chinese from now on
+MULTI_CLAUDE_LANG=en multi-claude doctor   # English for one command
+multi-claude lang                  # show the language and where it comes from
+```
+
 ### Diagnostics and completion
 
 `multi-claude doctor` checks, without changing anything: the configuration and any unfinished migration, whether `claude` and the launcher directory are on `PATH`, whether each launcher is up to date and not hidden by another file of the same name, whether each account directory exists and is private (`0700`), the default account's link, broken shared links, whether a login exists, and variables such as `ANTHROPIC_API_KEY` that override the accounts' logins. Every problem comes with the command that fixes it. It exits with 1 when there is an error; `--json` prints the results for scripts.
@@ -693,6 +705,7 @@ Every command's `--help` ends with examples you can copy, covering its options, 
 | `multi-claude artifacts [NAME] [--grep TEXT] [--limit N] [--path] [--cmd] [--no-local] [--json]` | List the artifacts published from the sessions of every account, newest first, with the account that owns each; `--path` adds the local source file, `--cmd` the command that resumes the session. Pages of the registered local indexes are listed too, unless `--no-local`. |
 | `multi-claude artifacts --add-index FILE \| --remove-index FILE \| --indexes` | Register, unregister or show the local indexes whose pages `artifacts` lists. |
 | `multi-claude statusline install\|uninstall FILE` | Wrap the statusLine command in a settings file so that `usage` gets fresh numbers, or restore it. |
+| `multi-claude lang [en\|zh]` | Show or set the language of messages (see [Language of messages](#language-of-messages)). |
 | `multi-claude completion --install\|--uninstall [SHELL]` | Add tab completion to your shell profile (kept current after upgrades), or remove it. |
 | `multi-claude completion bash\|zsh\|fish\|powershell` | Print a shell completion script. |
 

@@ -28,6 +28,7 @@ import urllib.parse
 import urllib.request
 from typing import Dict, List, Mapping, NamedTuple, Optional, Tuple, Union
 
+from .i18n import _, _n
 from . import __version__, accounts, platform
 from .config import IDENTITY_DEFAULT, PROXY_INHERIT, Account, Config
 # doctor 只在 --network 时才 import 本模块（见 doctor.run_checks），所以这里反向 import 不会循环。
@@ -124,14 +125,15 @@ def run(config: Config, base_env: Optional[Mapping[str, str]] = None) -> List[Ch
     try:
         return _run(config, os.environ if base_env is None else base_env)
     except Exception:  # 意外错误只记一条，不打印异常文本
-        return [Check(CHECK_ID, LEVEL_ERROR, "-", "unexpected error while checking")]
+        return [Check(CHECK_ID, LEVEL_ERROR, "-", _("unexpected error while checking"))]
 
 
 def _run(config: Config, base_env: Mapping[str, str]) -> List[Check]:
     targets, has_endpoint = _targets()
     socket_timeout, total_timeout = _timeouts()
     account_list = list(config.accounts.values())
-    sys.stderr.write("checking the network for {} account(s) ({})...\n".format(
+    sys.stderr.write(_n("checking the network for {} account(s) ({})...\n",
+                        "checking the network for {} account(s) ({})...\n", len(account_list)).format(
         len(account_list), ", ".join(_label(target) for target in targets)))
     sys.stderr.flush()
     jobs: Dict[tuple, _Job] = {}
@@ -140,7 +142,7 @@ def _run(config: Config, base_env: Mapping[str, str]) -> List[Check]:
         try:
             items.extend(_plan_account(config, account, base_env, targets, has_endpoint, jobs, socket_timeout))
         except Exception:  # 单个账号的意外错误不影响其它账号
-            items.append(Check(CHECK_ID, LEVEL_ERROR, account.name, "unexpected error while checking"))
+            items.append(Check(CHECK_ID, LEVEL_ERROR, account.name, _("unexpected error while checking")))
     _run_jobs(jobs, total_timeout)
     checks: List[Check] = []
     for item in items:
@@ -251,7 +253,7 @@ def _custom_endpoint(env: Mapping[str, str]) -> Optional[str]:
             host = urllib.parse.urlsplit(base_url).hostname
         except ValueError:
             host = None
-        places.append(host or "a custom ANTHROPIC_BASE_URL")
+        places.append(host or _("a custom ANTHROPIC_BASE_URL"))
     for name, label in _PROVIDER_VARS:
         value = _get(env, name).strip().lower()
         if value and value not in ("0", "false"):
@@ -286,7 +288,7 @@ def _parse_proxy(env: Mapping[str, str], sources: Mapping[str, str]) -> Union[No
     authorization = None
     if parts.username is not None:
         userinfo = "{}:{}".format(urllib.parse.unquote(parts.username), urllib.parse.unquote(parts.password or ""))
-        authorization = "Basic " + base64.b64encode(userinfo.encode("utf-8")).decode("ascii")
+        authorization = "Basic " + base64.b64encode(userinfo.encode("utf-8")).decode("ascii")  # i18n: keep
     return _Proxy(scheme, host, port, authorization, variable, sources.get(_norm(variable), SOURCE_SHELL))
 
 
@@ -319,40 +321,40 @@ def _plan_account(config: Config, account: Account, base_env: Mapping[str, str],
     items: List[Union[Check, _Pending]] = []
     if unreadable:
         items.append(Check(CHECK_ID, LEVEL_WARN, name,
-                           "could not read {}; proxy settings in it were not considered".format(settings_path)))
+                           _("could not read {}; proxy settings in it were not considered").format(settings_path)))
     place = _custom_endpoint(env)
     if place:
         items.append(Check(CHECK_ID, LEVEL_WARN, name,
-                           "this account sends requests to {}; the results below only cover "
-                           "api.anthropic.com and platform.claude.com".format(place)))
+                           _("this account sends requests to {}; the results below only cover "
+                             "api.anthropic.com and platform.claude.com").format(place)))
     parsed = _parse_proxy(env, sources)
     if parsed is not None and not isinstance(parsed, _Proxy):
         code, label = parsed
         if code == "unsupported_socks":
-            text = "{} is a SOCKS proxy, which Claude Code does not support; use an http proxy".format(label)
+            text = _("{} is a SOCKS proxy, which Claude Code does not support; use an http proxy").format(label)
         else:
-            text = ("{} is not a valid proxy URL and Claude Code will fail to start; "
-                    "use http://host:port".format(label))
+            text = (_("{} is not a valid proxy URL and Claude Code will fail to start; "
+                      "use http://host:port").format(label))
         items.append(Check(CHECK_ID, LEVEL_ERROR, name, text))
         return items
     proxy = parsed
     ca_path = _get(env, "NODE_EXTRA_CA_CERTS") or None
     if ca_path and not _usable_ca(ca_path):
         items.append(Check(CHECK_ID, LEVEL_WARN, name,
-                           "NODE_EXTRA_CA_CERTS points to a file that cannot be read as certificates; "
-                           "checked with the default certificates only"))
+                           _("NODE_EXTRA_CA_CERTS points to a file that cannot be read as certificates; "
+                             "checked with the default certificates only")))
         ca_path = None
     for target in targets:
         if not has_endpoint:
             items.append(Check(CHECK_ID, LEVEL_ERROR, name,
-                               "{}: test mode without {}; nothing was sent".format(_label(target),
+                               _("{}: test mode without {}; nothing was sent").format(_label(target),
                                                                                    TEST_TARGETS_HOOK)))
             continue
         route = _route(proxy, env, target.hostname or "")
         if route.proxy is not None and route.proxy.scheme == "https":
             items.append(Check(CHECK_ID, LEVEL_WARN, name,
-                               "{} via {}: https proxies are not checked by multi-claude; run claude --debug "
-                               "or /status to see whether it connects".format(_label(target),
+                               _("{} via {}: https proxies are not checked by multi-claude; run claude --debug "
+                                 "or /status to see whether it connects").format(_label(target),
                                                                               _route_label(route.proxy))))
             continue
         via = route.proxy
@@ -470,9 +472,9 @@ def _tunnel(sock: socket.socket, host: str, port: int,
             authorization: Optional[str]) -> Optional[Tuple[str, Optional[int]]]:
     """向 http 代理发 CONNECT；成功返回 None，失败返回 (代号, 状态码)。"""
     authority = _authority(host, port)
-    request = "CONNECT {0} HTTP/1.1\r\nHost: {0}\r\n".format(authority)
+    request = "CONNECT {0} HTTP/1.1\r\nHost: {0}\r\n".format(authority)  # i18n: keep
     if authorization:
-        request += "Proxy-Authorization: {}\r\n".format(authorization)
+        request += "Proxy-Authorization: {}\r\n".format(authorization)  # i18n: keep
     request += "\r\n"
     data = b""
     try:
@@ -537,7 +539,7 @@ def _head(sock: socket.socket, host: str, port: int, scheme: str) -> str:
     else:
         host_header = "[{}]".format(host) if ":" in host else host
     request = ("HEAD / HTTP/1.1\r\nHost: {}\r\nUser-Agent: multi-claude/{}\r\n"
-               "Connection: close\r\n\r\n").format(host_header, __version__)
+               "Connection: close\r\n\r\n").format(host_header, __version__)  # i18n: keep
     data = b""
     try:
         sock.sendall(request.encode("ascii"))
@@ -558,13 +560,13 @@ def _head(sock: socket.socket, host: str, port: int, scheme: str) -> str:
 def _proxy_fix(account: Account, proxy: _Proxy, settings_path: str) -> str:
     """修代理的建议，按代理是在哪设的给出。"""
     if proxy.source == SOURCE_SETTINGS:
-        return "start the proxy app, or fix {} in {}".format(proxy.variable, settings_path)
+        return _("start the proxy app, or fix {} in {}").format(proxy.variable, settings_path)
     if proxy.source == SOURCE_SHELL:
-        return "start the proxy app, or fix {} in your terminal".format(proxy.variable)
-    return "start the proxy app, or change the port with: multi-claude proxy {} <port>".format(account.name)
+        return _("start the proxy app, or fix {} in your terminal").format(proxy.variable)
+    return _("start the proxy app, or change the port with: multi-claude proxy {} <port>").format(account.name)
 
 
-_SWITCH_LINE = "switch to another proxy line or node"
+_SWITCH_LINE = _("switch to another proxy line or node")
 
 
 def _format(item: _Pending, result: _Result) -> Check:
@@ -576,69 +578,69 @@ def _format(item: _Pending, result: _Result) -> Check:
     code = result.code
     if code in ("ok", "ok_after_retry"):
         level = LEVEL_OK if code == "ok" else LEVEL_WARN
-        text = "reachable ({:.2f}s)".format(result.elapsed)
+        text = _("reachable ({:.2f}s)").format(result.elapsed)
         if code == "ok_after_retry":
-            text = "reachable on the second try ({:.2f}s); the connection is unstable".format(result.elapsed)
+            text = _("reachable on the second try ({:.2f}s); the connection is unstable").format(result.elapsed)
     elif code in ("proxy_dns_failed", "proxy_dns_timeout", "proxy_unreachable", "proxy_timeout"):
         level = LEVEL_ERROR
-        text = "cannot reach the proxy at {}; {}".format(_authority(via.host, via.port),
+        text = _("cannot reach the proxy at {}; {}").format(_authority(via.host, via.port),
                                                          _proxy_fix(item.account, via, item.settings_path))
     elif code == "proxy_auth":
         level = LEVEL_ERROR
-        text = "the proxy asks for a user name and password (407)"
+        text = _("the proxy asks for a user name and password (407)")
     elif code == "proxy_upstream_failed":
         level = LEVEL_ERROR
         if result.status is not None:
-            text = "the proxy is running but could not reach {} ({}); {}".format(target, result.status,
+            text = _("the proxy is running but could not reach {} ({}); {}").format(target, result.status,
                                                                                  _SWITCH_LINE)
         else:
-            text = "the proxy closed the connection instead of reaching {}; {}".format(target, _SWITCH_LINE)
+            text = _("the proxy closed the connection instead of reaching {}; {}").format(target, _SWITCH_LINE)
     elif code == "proxy_upstream_timeout":
         level = LEVEL_ERROR
-        text = "the proxy accepted the request but did not connect to {} in time; {}".format(target, _SWITCH_LINE)
+        text = _("the proxy accepted the request but did not connect to {} in time; {}").format(target, _SWITCH_LINE)
     elif code == "proxy_bad_reply":
         level = LEVEL_ERROR
-        text = ("the proxy did not answer like an http proxy; check the port, "
-                "or switch the proxy app to http mode")
+        text = (_("the proxy did not answer like an http proxy; check the port, "
+                  "or switch the proxy app to http mode"))
     elif code in ("dns_failed", "dns_timeout"):
         level = LEVEL_ERROR
-        text = "cannot resolve {}; check the network or DNS".format(target)
+        text = _("cannot resolve {}; check the network or DNS").format(target)
         if suggest_proxy:
-            text += ", or set a proxy"
+            text += _(", or set a proxy")
     elif code in ("connect_failed", "timeout", "no_response"):
         level = LEVEL_ERROR
-        text = {"connect_failed": "cannot connect to {}".format(target),
-                "timeout": "timed out",
-                "no_response": "no answer from {}".format(target)}[code]
+        text = {"connect_failed": _("cannot connect to {}").format(target),
+                "timeout": _("timed out"),
+                "no_response": _("no answer from {}").format(target)}[code]
         if via is not None:
             text += "; " + _SWITCH_LINE
         elif suggest_proxy:
-            text += "; check the network, or set a proxy with: multi-claude proxy {} <port>".format(item.account.name)
+            text += _("; check the network, or set a proxy with: multi-claude proxy {} <port>").format(item.account.name)
         else:
-            text += "; check the network"
+            text += _("; check the network")
     elif code == "tls_closed":
         level = LEVEL_ERROR
-        text = ("the connection was cut during the secure handshake; the network or proxy "
-                "may be blocking {}".format(target))
+        text = (_("the connection was cut during the secure handshake; the network or proxy "
+                  "may be blocking {}").format(target))
     elif code == "tls_failed":
         level = LEVEL_ERROR
-        text = "secure connection failed"
+        text = _("secure connection failed")
     elif code == "cert_unverified":
         level = LEVEL_WARN
-        text = ("Python could not verify the certificate; a network or app may be intercepting HTTPS. "
-                "Claude Code also trusts the system certificate store and NODE_EXTRA_CA_CERTS, "
-                "so it may still work")
+        text = (_("Python could not verify the certificate; a network or app may be intercepting HTTPS. "
+                  "Claude Code also trusts the system certificate store and NODE_EXTRA_CA_CERTS, "
+                  "so it may still work"))
     else:
         level = LEVEL_ERROR
-        text = "unexpected error while checking"
-    message = "{} via {}: {}".format(target, _route_label(via), text)
+        text = _("unexpected error while checking")
+    message = _("{} via {}: {}").format(target, _route_label(via), text)
     bypassed = item.route.bypassed
     if bypassed is not None:
         # 绕过代理本身不算错：级别跟直连结果走，只是直连成功时也提醒一下，避免用户以为走了代理。
         if level == LEVEL_OK:
             level = LEVEL_WARN
-        message += (" (NO_PROXY covers this host, so Claude Code connects directly instead of through {}; "
-                    "remove it from NO_PROXY if that is not intended)".format(_authority(bypassed.host, bypassed.port)))
+        message += (_(" (NO_PROXY covers this host, so Claude Code connects directly instead of through {}; "
+                      "remove it from NO_PROXY if that is not intended)").format(_authority(bypassed.host, bypassed.port)))
     return Check(CHECK_ID, level, item.account.name, message)
 
 

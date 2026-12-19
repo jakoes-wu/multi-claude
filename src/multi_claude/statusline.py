@@ -18,6 +18,7 @@ import time
 from datetime import datetime, timedelta
 from typing import Mapping, NamedTuple, Optional, Tuple
 
+from .i18n import _
 from . import accounts, platform, usage
 from .config import Account, Config, load_config
 from .fsutil import atomic_write
@@ -36,7 +37,7 @@ WRAPPED = "wrapped"
 REWRAPPED = "rewrapped"
 UNCHANGED = "unchanged"
 RESTORED = "restored"
-NOT_INSTALLED = "not installed"
+NOT_INSTALLED = "not installed"  # i18n: keep
 
 
 class StatuslineError(Exception):
@@ -96,7 +97,7 @@ def install(path: str, executable: str, dry_run: bool = False) -> Result:
     target, data, command = _load(path)
     if platform.IS_WINDOWS and data["statusLine"].get("shell") == "powershell":
         # 包装命令是 sh 语法，PowerShell 执行不了
-        raise StatuslineError("statusline wrapping supports the default Git Bash shell only")
+        raise StatuslineError(_("statusline wrapping supports the default Git Bash shell only"))
     wrapped = unwrap(command)
     if wrapped is not None and _same_executable(wrapped[0], executable):
         return Result(UNCHANGED, target, None, command)
@@ -122,19 +123,19 @@ def _load(path: str) -> Tuple[str, dict, str]:
         with open(target, "r", encoding="utf-8") as handle:
             raw = handle.read()
     except FileNotFoundError:
-        raise StatuslineError("{} does not exist".format(target))
+        raise StatuslineError(_("{} does not exist").format(target))
     except (OSError, UnicodeDecodeError) as exc:
-        raise StatuslineError("cannot read {}: {}".format(target, exc))
+        raise StatuslineError(_("cannot read {}: {}").format(target, exc))
     try:
         data = json.loads(raw)
     except ValueError as exc:
-        raise StatuslineError("{} is not valid JSON: {}".format(target, exc))
+        raise StatuslineError(_("{} is not valid JSON: {}").format(target, exc))
     if not isinstance(data, dict):
-        raise StatuslineError("{} is not a JSON object".format(target))
+        raise StatuslineError(_("{} is not a JSON object").format(target))
     status_line = data.get("statusLine")
     if (not isinstance(status_line, dict) or status_line.get("type") != "command"
             or not isinstance(status_line.get("command"), str) or not status_line["command"].strip()):
-        raise StatuslineError("no command statusLine in {}".format(target))
+        raise StatuslineError(_("no command statusLine in {}").format(target))
     return target, data, status_line["command"]
 
 

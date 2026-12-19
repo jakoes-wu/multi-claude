@@ -12,6 +12,12 @@ Thanks for your interest in multi-claude!
 - Never overwrite or delete a file that multi-claude did not create. Launchers
   carry a marker on line 2; shared links are tracked in `managed_links`.
 - Platform differences belong in `src/multi_claude/platform.py`.
+- Wrap every new message shown to people in `_()` (or `_n()` for counts) from
+  `multi_claude.i18n`, keep the English text as the key and add the Chinese
+  translation to `src/multi_claude/zh.py`; `tests/test_i18n.py` fails on a
+  missing or unused entry. Text written into files, `--json` keys, column
+  headers and status values stay in English. Do not call `_()` at module level
+  in `platform.py` or `fsutil.py`.
 
 ## Development
 

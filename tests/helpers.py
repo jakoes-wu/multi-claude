@@ -21,6 +21,11 @@ import tempfile
 import unittest
 from typing import Dict, List, Optional
 
+# 进程内测试固定英文：multi_claude 的模块级提示在导入时就按语言翻好，必须早于任何 multi_claude 导入设置；
+# 环境变量优先于语言设置文件，开发机上 `multi-claude lang zh` 写下的文件也就不会影响测试。
+# 子进程测试的环境另行从空字典构造（见 CliTestCase），不受这里影响。
+os.environ["MULTI_CLAUDE_LANG"] = "en"
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "src")
 if SRC not in sys.path:

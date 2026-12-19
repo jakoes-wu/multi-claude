@@ -14,6 +14,7 @@ import sys
 import urllib.parse
 from typing import Dict, List, Optional, Tuple
 
+from .i18n import _
 from . import platform
 from .config import PIPE_PREFIX, ClashApi, normalize_clash_address
 from .launchgate import CheckFailure, read_clash_state
@@ -28,7 +29,7 @@ _VERGE_DIR = "io.github.clash-verge-rev.clash-verge-rev"
 
 _CONFIG_KEY = re.compile(r"^(external-controller(?:-unix|-pipe)?|secret)\s*:(.*)$")
 
-_UNSUPPORTED = "not supported on this platform"
+_UNSUPPORTED = _("not supported on this platform")
 
 
 class _Candidate(object):
@@ -53,10 +54,10 @@ class _Collector(object):
         if not os.path.isabs(path):
             # mihomo 按主目录解析相对路径（hub/route/server.go:260 → constant/path.go:80-84）；主目录未知就无法还原。
             if home is None:
-                self.notes.append("unix:{} ({}): relative path and the home directory is unknown".format(path, source))
+                self.notes.append(_("unix:{} ({}): relative path and the home directory is unknown").format(path, source))
                 return
             path = os.path.join(home, path)
-        self._add("unix:" + path, "", source)
+        self._add("unix:" + path, "", source)  # i18n: keep
 
     def add_pipe(self, path: str, source: str) -> None:
         self._add(path, "", source)
@@ -68,7 +69,7 @@ class _Collector(object):
         except ValueError:
             port = None
         if port is None:
-            self.notes.append("{} ({}): no port".format(value, source))
+            self.notes.append(_("{} ({}): no port").format(value, source))
             return
         host = parts.hostname or ""
         if host in ("", "0.0.0.0"):
@@ -77,13 +78,13 @@ class _Collector(object):
             host = "::1"
         if not _is_loopback(host):
             # 只找本机 Clash：别的主机上的接口请用 `clash-api ADDRESS` 手动设置，读到的 secret 不往外发。
-            self.notes.append("{} ({}): not a local address, skipped".format(value, source))
+            self.notes.append(_("{} ({}): not a local address, skipped").format(value, source))
             return
         self._add("[{}]:{}".format(host, port) if ":" in host else "{}:{}".format(host, port), secret, source)
 
     def _add(self, raw: str, secret: str, source: str) -> None:
         is_pipe = raw.lower().startswith(PIPE_PREFIX)
-        if (is_pipe and not platform.IS_WINDOWS) or (raw.startswith("unix:") and platform.IS_WINDOWS):
+        if (is_pipe and not platform.IS_WINDOWS) or (raw.startswith("unix:") and platform.IS_WINDOWS):  # i18n: keep
             self.notes.append("{} ({}): {}".format(raw, source, _UNSUPPORTED))
             return
         try:
@@ -109,13 +110,13 @@ def find_controller() -> Tuple[Optional[ClashApi], str, List[str]]:
     try:
         processes = platform.list_process_argv()
     except (platform.BusyCheckError, OSError) as exc:
-        collector.notes.append("cannot list processes: {}".format(exc))
+        collector.notes.append(_("cannot list processes: {}").format(exc))
         processes = []
     for argv in processes:
         _collect_process(collector, argv)
     for path in _known_config_files():
         if os.path.isfile(path):
-            _collect_config(collector, path, os.path.dirname(path), None, "config " + path)
+            _collect_config(collector, path, os.path.dirname(path), None, _("config ") + path)
     ordered = sorted(collector.candidates.values(), key=lambda candidate: candidate.is_tcp)
     for candidate in ordered:
         secret = candidate.secret if candidate.is_tcp else ""
@@ -124,8 +125,8 @@ def find_controller() -> Tuple[Optional[ClashApi], str, List[str]]:
         except CheckFailure as exc:
             collector.notes.append("{} ({}): {}".format(candidate.address, candidate.source, _describe(exc)))
             continue
-        detail = "mode={}, tun {}".format(mode, "on" if tun_on else "off")
-        collector.notes.append("{} ({}): ok, {}".format(candidate.address, candidate.source, detail))
+        detail = "mode={}, tun {}".format(mode, "on" if tun_on else "off")  # i18n: keep
+        collector.notes.append(_("{} ({}): ok, {}").format(candidate.address, candidate.source, detail))
         return ClashApi(candidate.address, secret), detail, collector.notes
     return None, "", collector.notes
 
@@ -137,11 +138,11 @@ def _describe(exc: CheckFailure) -> str:
         # 消息形如 "Clash controller ADDRESS: 原因"，只留原因，地址已在行首。
         return text.split(": ", 1)[1] if ": " in text else text
     if exc.kind == "auth":
-        return "needs a secret"
+        return _("needs a secret")
     if exc.kind == "http":
-        return "HTTP " + str(exc).rsplit(" ", 1)[-1]
+        return "HTTP " + str(exc).rsplit(" ", 1)[-1]  # i18n: keep
     if exc.kind == "not-clash":
-        return "not a Clash controller"
+        return _("not a Clash controller")
     return str(exc)
 
 
@@ -153,7 +154,7 @@ def _collect_process(collector: _Collector, argv: List[str]) -> None:
     program = os.path.basename(argv[0].replace("\\", "/")).lower()
     if "mihomo" not in program and "clash" not in program and not any(name in flags for name in _CONTROLLER_FLAGS):
         return
-    source = "process " + (os.path.basename(argv[0].replace("\\", "/")) or argv[0])
+    source = _("process ") + (os.path.basename(argv[0].replace("\\", "/")) or argv[0])
     # 主目录：-d 缺省时 mihomo 用自己的默认目录、相对路径按进程当前目录解析（main.go:126-129），这两种都拿不到。
     home = flags.get("d")
     if home is not None and not os.path.isabs(home):
@@ -171,7 +172,7 @@ def _collect_process(collector: _Collector, argv: List[str]) -> None:
         config_path = os.path.join(home, "config.yaml")  # mihomo 默认配置文件名（constant/path.go:51）
     file_secret = ""
     if config_path is not None:
-        file_secret = _collect_config(collector, config_path, home, secret, "{} config {}".format(source, config_path))
+        file_secret = _collect_config(collector, config_path, home, secret, _("{} config {}").format(source, config_path))
     if "ext-ctl" in flags:
         # -secret 覆盖整个控制接口的 secret（main.go:212-214），没有时才用配置文件里的。
         collector.add_tcp(flags["ext-ctl"], secret if secret is not None else file_secret, source)
@@ -262,7 +263,7 @@ def _known_config_files() -> List[str]:
         appdata = os.environ.get("APPDATA")
         return [os.path.join(appdata, _VERGE_DIR, "config.yaml")] if appdata else []
     if sys.platform == "darwin":
-        return [os.path.join(os.path.expanduser("~"), "Library", "Application Support", _VERGE_DIR, "config.yaml")]
+        return [os.path.join(os.path.expanduser("~"), "Library", "Application Support", _VERGE_DIR, "config.yaml")]  # i18n: keep
     return []
 
 

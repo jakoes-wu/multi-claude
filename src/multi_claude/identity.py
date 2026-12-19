@@ -29,7 +29,7 @@ from . import platform
 from .config import IDENTITY_DEFAULT
 from .fsutil import atomic_write
 
-SERVICE_BASE = "Claude Code-credentials"
+SERVICE_BASE = "Claude Code-credentials"  # i18n: keep
 CREDENTIALS_FILE = ".credentials.json"
 
 # probe() 的返回值
@@ -306,7 +306,7 @@ def _write_keychain_secret(service: str, text: str) -> bool:
     """
     payload = text.encode("utf-8").hex()
     account = keychain_account()
-    line = 'add-generic-password -U -a "{}" -s "{}" -X "{}"\n'.format(account, service, payload)
+    line = 'add-generic-password -U -a "{}" -s "{}" -X "{}"\n'.format(account, service, payload)  # i18n: keep
     try:
         if len(line) <= _SECURITY_STDIN_LIMIT:
             proc = subprocess.run(["security", "-i"], input=line.encode("utf-8"),

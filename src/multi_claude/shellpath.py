@@ -8,6 +8,7 @@ install.sh 里有同一张表的 shell 实现，两边要保持一致。Windows 
 import os
 from typing import List, Optional
 
+from .i18n import _
 from . import platform
 
 
@@ -18,16 +19,16 @@ def add_to_path_command(directory: str, shell: Optional[str], system: str) -> Op
     if system == "Windows":
         # 写进用户级 PATH，新开的终端才生效；pipx 装的 multi-claude 也可以用 `pipx ensurepath` 达到同样效果
         return ("[Environment]::SetEnvironmentVariable('Path', '{};' + "
-                "[Environment]::GetEnvironmentVariable('Path', 'User'), 'User')".format(directory))
+                "[Environment]::GetEnvironmentVariable('Path', 'User'), 'User')".format(directory))  # i18n: keep
     name = os.path.basename(shell or "")
-    export_line = "export PATH=\"{}:$PATH\"".format(directory)
+    export_line = "export PATH=\"{}:$PATH\"".format(directory)  # i18n: keep
     if name == "zsh":
-        return "echo '{}' >> ~/.zshrc".format(export_line)
+        return "echo '{}' >> ~/.zshrc".format(export_line)  # i18n: keep
     if name == "bash":
         profile = "~/.bash_profile" if system == "Darwin" else "~/.bashrc"
-        return "echo '{}' >> {}".format(export_line, profile)
+        return "echo '{}' >> {}".format(export_line, profile)  # i18n: keep
     if name == "fish":
-        return "fish_add_path '{}'".format(directory)
+        return "fish_add_path '{}'".format(directory)  # i18n: keep
     return None
 
 
@@ -35,8 +36,8 @@ def path_hint(directory: str, shell: Optional[str], system: str) -> str:
     """提示用户把 directory 加进 PATH 的完整一句话（cli 与 doctor 共用）。"""
     command = add_to_path_command(directory, shell, system)
     if command is None:
-        return "add it to PATH in your shell profile"
-    return "run: {}, then open a new terminal".format(command)
+        return _("add it to PATH in your shell profile")
+    return _("run: {}, then open a new terminal").format(command)
 
 
 def on_path(directory: str, path_value: str) -> bool:

@@ -25,6 +25,7 @@ import time
 from typing import Callable, Dict, List, NamedTuple, Optional, Set, Tuple, TypeVar
 
 # fsutil 也要用本模块的链接函数；两边都用“导入模块、调用时取属性”，循环导入不出错。
+from .i18n import _
 from . import fsutil
 
 IS_WINDOWS = sys.platform == "win32"
@@ -100,8 +101,10 @@ def launcher_suffix() -> str:
 _IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003
 # 没有“创建符号链接”特权：普通 Windows 未开开发者模式时建文件符号链接会得到这个错误
 _ERROR_PRIVILEGE_NOT_HELD = 1314
-LINK_PERMISSION_HINT = ("creating a file link needs Developer Mode or an administrator shell: "
-                        "Settings > System > For developers > Developer Mode")
+def link_permission_hint() -> str:
+    # 写成函数而不是模块常量：本模块顶层不能调 _()（i18n 解析语言时要导入本模块，会循环导入）
+    return _("creating a file link needs Developer Mode or an administrator shell: "
+             "Settings > System > For developers > Developer Mode")
 
 
 class LinkPermissionError(OSError):
@@ -128,14 +131,14 @@ def _create_file_symlink(target: str, link_path: str, directory: bool = False) -
         os.symlink(target, link_path, target_is_directory=directory)
     except OSError as exc:
         if getattr(exc, "winerror", None) == _ERROR_PRIVILEGE_NOT_HELD:
-            raise LinkPermissionError(errno.EPERM, LINK_PERMISSION_HINT, link_path)
+            raise LinkPermissionError(errno.EPERM, link_permission_hint(), link_path)
         raise
 
 
 def _create_junction(target: str, link_path: str) -> None:
     # junction 只能指向本机磁盘上的绝对路径；网络路径要用符号链接，而那需要开发者模式。
     if target.startswith("\\\\") or target.startswith("//"):
-        raise OSError(errno.EINVAL, "a directory link cannot point to a network path on Windows", target)
+        raise OSError(errno.EINVAL, _("a directory link cannot point to a network path on Windows"), target)
     target = os.path.abspath(target)
     try:
         import _winapi
@@ -148,7 +151,7 @@ def _create_junction(target: str, link_path: str) -> None:
     proc = subprocess.run([system_program("cmd.exe"), "/c", "mklink", "/J", link_path, target], stdin=subprocess.DEVNULL,
                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, universal_newlines=True)
     if proc.returncode != 0:
-        raise OSError(errno.EIO, "mklink /J failed (exit {}): {}".format(proc.returncode, proc.stderr.strip()),
+        raise OSError(errno.EIO, _("mklink /J failed (exit {}): {}").format(proc.returncode, proc.stderr.strip()),
                       link_path)
 
 
@@ -244,7 +247,7 @@ def lock_fd(fd: int, blocking: bool) -> None:
                 if exc.errno not in (errno.EACCES, getattr(errno, "EDEADLOCK", errno.EDEADLK)):
                     raise
                 if not blocking:
-                    raise BlockingIOError(errno.EAGAIN, "file is locked by another process")
+                    raise BlockingIOError(errno.EAGAIN, _("file is locked by another process"))
             # 不用 LK_LOCK：它只重试 10 次（约 10 秒）就抛错，阻塞语义要求一直等
             time.sleep(_LOCK_RETRY_INTERVAL)
     finally:
@@ -341,7 +344,7 @@ def find_git_bash() -> Optional[str]:
     configured = os.environ.get("CLAUDE_CODE_GIT_BASH_PATH")
     if configured and os.path.isfile(configured):
         return configured
-    for candidate in (r"C:\Program Files\Git\bin\bash.exe", r"C:\Program Files (x86)\Git\bin\bash.exe"):
+    for candidate in (r"C:\Program Files\Git\bin\bash.exe", r"C:\Program Files (x86)\Git\bin\bash.exe"):  # i18n: keep
         if os.path.isfile(candidate):
             return candidate
     git = which("git")
@@ -398,8 +401,8 @@ def can_create_file_link() -> bool:
 
 def in_use_message(path: str, exc: BaseException) -> str:
     """改名遇占用时给用户的提示（方案 feature-windows-support E2）。"""
-    return ("{} is in use by another program (winerror {}); close all Claude sessions, IDEs and terminals "
-            "opened in it, then retry".format(path, getattr(exc, "winerror", None)))
+    return (_("{} is in use by another program (winerror {}); close all Claude sessions, IDEs and terminals "
+              "opened in it, then retry").format(path, getattr(exc, "winerror", None)))
 
 
 class BusyProcess(NamedTuple):
@@ -419,7 +422,7 @@ def describe_usage(fd: str) -> str:
         return "mapped"
     digits = fd.rstrip("rwuRWU")
     if digits.isdigit():
-        return "fd " + digits
+        return "fd " + digits  # i18n: keep
     return fd
 
 
@@ -445,7 +448,7 @@ def find_busy_processes(path: str, exclude_pids: Optional[List[int]] = None) -> 
     elif sys.platform.startswith("linux") and os.path.isdir("/proc"):
         found = _scan_proc(root, excluded)
     else:
-        raise BusyCheckError("neither lsof nor /proc is available")
+        raise BusyCheckError(_("neither lsof nor /proc is available"))
     found.sort(key=lambda item: ("claude" not in item.command.lower(), item.pid))
     return found
 
@@ -485,7 +488,7 @@ def _scan_with_lsof(root: str, excluded: set) -> List[BusyProcess]:
     # Linux 普通用户运行 lsof 时，常因无权读取其它用户的进程而返回非 0 并输出告警；
     # 只有一个进程记录都没有时才视为检查失败，否则会把正常情况误判为失败。
     if proc.returncode != 0 and not has_process_record:
-        raise BusyCheckError("lsof exited with code {} and produced no output".format(proc.returncode))
+        raise BusyCheckError(_("lsof exited with code {} and produced no output").format(proc.returncode))
     return list(found.values())
 
 
@@ -574,7 +577,7 @@ def is_claude_process(argv: List[str], exe: str) -> bool:
         argv0 = argv[0] if argv else ""
         exe = _windows_comparable(exe)
     base = os.path.basename(argv0)
-    if base == "claude" or base.startswith("claude "):
+    if base == "claude" or base.startswith("claude "):  # i18n: keep
         return True
     if "/claude/versions/" in argv0 or "/claude/versions/" in exe:
         return True
@@ -613,8 +616,8 @@ def daemon_stop_command(env: Dict[str, str]) -> str:
     """
     configured = env.get("CLAUDE_CONFIG_DIR")
     if configured:
-        return "CLAUDE_CONFIG_DIR={} claude daemon stop --any".format(shlex.quote(configured))
-    return "env -u CLAUDE_CONFIG_DIR claude daemon stop --any"
+        return "CLAUDE_CONFIG_DIR={} claude daemon stop --any".format(shlex.quote(configured))  # i18n: keep
+    return "env -u CLAUDE_CONFIG_DIR claude daemon stop --any"  # i18n: keep
 
 
 def find_claude_users(source: str, exclude_pids: Optional[List[int]] = None) -> ClaudeUsers:
@@ -646,8 +649,8 @@ def find_claude_users(source: str, exclude_pids: Optional[List[int]] = None) -> 
             # 环境读不出、但 argv 能认出是 Claude：无法排除它写的是本机的 ~/.claude，按占用处理。
             if is_claude_process(process.argv, process.exe):
                 # Windows 读不到任何进程的环境，分不清它属于哪个账号，只能一律判占用（方案 §5.1 E1）
-                detail = ("(any Claude process blocks migration on Windows)" if IS_WINDOWS
-                          else "(environment not readable)")
+                detail = (_("(any Claude process blocks migration on Windows)") if IS_WINDOWS
+                          else _("(environment not readable)"))
                 busy.append(BusyProcess(process.pid, command, "claude-process", detail))
             continue
         readable += 1
@@ -666,7 +669,7 @@ def find_claude_users(source: str, exclude_pids: Optional[List[int]] = None) -> 
             busy.append(BusyProcess(process.pid, command, "config-dir", configured))
     # Windows 读不到任何其它进程的环境，这是常态而不是检查失败：上面已把所有 Claude 进程判为占用。
     if processes and readable == 0 and not IS_WINDOWS:
-        raise BusyCheckError("could not read the environment of any process")
+        raise BusyCheckError(_("could not read the environment of any process"))
 
     warnings: List[str] = []
     busy.extend(_ide_lock_users(source, warnings))
@@ -691,8 +694,8 @@ def _check_pid_namespace() -> None:
         except OSError:
             return
     if comm.strip() == "bwrap":
-        raise BusyCheckError("running inside a bwrap PID namespace (PID 1 is bwrap), "
-                             "so processes on the host are not visible")
+        raise BusyCheckError(_("running inside a bwrap PID namespace (PID 1 is bwrap), "
+                               "so processes on the host are not visible"))
 
 
 def _list_processes(excluded: Set[int]) -> Tuple[List[ProcessInfo], Set[int]]:
@@ -703,7 +706,7 @@ def _list_processes(excluded: Set[int]) -> Tuple[List[ProcessInfo], Set[int]]:
         return _list_processes_windows(excluded)
     if os.path.isdir("/proc"):
         return _list_processes_proc(excluded), set()
-    raise BusyCheckError("cannot list processes on this platform")
+    raise BusyCheckError(_("cannot list processes on this platform"))
 
 
 def _list_processes_darwin(excluded: Set[int]) -> Tuple[List[ProcessInfo], Set[int]]:
@@ -711,10 +714,10 @@ def _list_processes_darwin(excluded: Set[int]) -> Tuple[List[ProcessInfo], Set[i
         proc = subprocess.Popen(["ps", "-axo", "pid=,uid="], stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, universal_newlines=True)
     except OSError as exc:
-        raise BusyCheckError("cannot run ps: {}".format(exc))
-    stdout, _ = proc.communicate()
+        raise BusyCheckError(_("cannot run ps: {}").format(exc))
+    stdout, _unused = proc.communicate()
     if proc.returncode != 0:
-        raise BusyCheckError("ps exited with code {}".format(proc.returncode))
+        raise BusyCheckError(_("ps exited with code {}").format(proc.returncode))
     uid = os.getuid()
     processes = []
     for line in stdout.splitlines():
@@ -820,7 +823,7 @@ def _list_processes_proc(excluded: Set[int]) -> List[ProcessInfo]:
 # 没有控制台时设置会失败，用 try 吞掉：编码退回代码页只会让非 ASCII 路径变乱码，程序名 claude.exe 仍认得出
 _WIN32_PROCESS_QUERY = ("try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}; "
                         "Get-CimInstance Win32_Process | Select-Object ProcessId,ExecutablePath,CommandLine "
-                        "| ConvertTo-Json -Compress")
+                        "| ConvertTo-Json -Compress")  # i18n: keep
 # WMI 冷启动可能要二三十秒（CI 上实测第一次查询超过 30 秒），留足余量；迁移是低频操作，多等不影响日常
 _WIN32_PROCESS_TIMEOUT = 90
 
@@ -835,15 +838,15 @@ def _list_processes_windows(excluded: Set[int]) -> Tuple[List[ProcessInfo], Set[
                                  _WIN32_PROCESS_QUERY],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except OSError as exc:
-        raise BusyCheckError("cannot run powershell: {}".format(exc))
+        raise BusyCheckError(_("cannot run powershell: {}").format(exc))
     try:
-        stdout, _ = proc.communicate(timeout=_WIN32_PROCESS_TIMEOUT)
+        stdout, _unused = proc.communicate(timeout=_WIN32_PROCESS_TIMEOUT)
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.communicate()
-        raise BusyCheckError("powershell did not list processes within {} seconds".format(_WIN32_PROCESS_TIMEOUT))
+        raise BusyCheckError(_("powershell did not list processes within {} seconds").format(_WIN32_PROCESS_TIMEOUT))
     if proc.returncode != 0:
-        raise BusyCheckError("powershell exited with code {}".format(proc.returncode))
+        raise BusyCheckError(_("powershell exited with code {}").format(proc.returncode))
     return parse_win32_processes(stdout.decode("utf-8", "replace"), excluded | {proc.pid}), {proc.pid}
 
 
@@ -853,11 +856,11 @@ def parse_win32_processes(text: str, excluded: Set[int]) -> List[ProcessInfo]:
     try:
         data = json.loads(text) if text else []
     except ValueError:
-        raise BusyCheckError("cannot parse the process list from powershell")
+        raise BusyCheckError(_("cannot parse the process list from powershell"))
     if isinstance(data, dict):
         data = [data]
     if not isinstance(data, list):
-        raise BusyCheckError("unexpected process list from powershell")
+        raise BusyCheckError(_("unexpected process list from powershell"))
     processes = []
     for item in data:
         if not isinstance(item, dict):
@@ -917,7 +920,7 @@ def list_process_argv() -> List[List[str]]:
         commands = [item.get("CommandLine") for item in data if isinstance(item, dict)]
         return [_split_any(command) for command in commands if isinstance(command, str) and command]
     if IS_WINDOWS:
-        processes, _ = _list_processes_windows(set())
+        processes, _unused = _list_processes_windows(set())
         return [info.argv for info in processes if info.argv]
     if sys.platform.startswith("linux") and os.path.isdir("/proc/self"):
         return _proc_argv()
@@ -956,9 +959,9 @@ def _ps_argv() -> List[List[str]]:
         proc = subprocess.run(["ps", "-axww", "-o", "command="], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, timeout=30)
     except subprocess.TimeoutExpired:
-        raise OSError("ps did not list processes within 30 seconds")
+        raise OSError(_("ps did not list processes within 30 seconds"))
     if proc.returncode != 0:
-        raise OSError("ps exited with code {}".format(proc.returncode))
+        raise OSError(_("ps exited with code {}").format(proc.returncode))
     lines = proc.stdout.decode("utf-8", "replace").splitlines()
     return [argv for argv in (split_ps_command(line) for line in lines) if argv]
 
@@ -1040,11 +1043,11 @@ def _ide_lock_users(source: str, warnings: List[str]) -> List[BusyProcess]:
             with open(path, "r", encoding="utf-8") as handle:
                 data = json.load(handle)
         except (OSError, ValueError):
-            warnings.append("cannot parse IDE lock file {}; skipped".format(path))
+            warnings.append(_("cannot parse IDE lock file {}; skipped").format(path))
             continue
         pid = data.get("pid") if isinstance(data, dict) else None
         if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
-            warnings.append("IDE lock file {} has no valid pid; skipped".format(path))
+            warnings.append(_("IDE lock file {} has no valid pid; skipped").format(path))
             continue
         if _pid_alive(pid):
             ide_name = data.get("ideName")

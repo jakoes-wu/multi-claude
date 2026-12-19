@@ -249,7 +249,7 @@ multi-claude: Claude Code was not started: network check failed for account work
 - **不覆盖 VS Code 扩展和直接运行的 `claude`。** `multi-claude code` 在打开 VS Code 前查一次。
 - **只读启动命令与账号的 `settings.json`。** 固定参数或命令行里的 `--settings`、托管设置（managed settings）、项目里的 `.claude/settings*.json` 都可能改掉代理，检查感知不到。写进设置文件 `env` 里的 `MULTI_CLAUDE_SKIP_NETCHECK` 会传给 Claude Code，multi-claude 删不掉它。
 - POSIX 上开启检查的启动命令会先（在 `/` 下）运行 `multi-claude netgate 名称`，所以 `multi-claude` 必须在 `PATH` 里（否则退出 127），且启动命令运行时才读 `config.json`：`XDG_CONFIG_HOME` 不同时会报账号未登记。升级后请新开终端：`PATH` 里排在前面的旧版 `multi-claude` 不认识 `netgate`，开启检查的启动命令会以退出码 2 拒绝启动。
-- 退出码 5 也可能来自 Claude Code 本身；看 stderr 里有没有 `network check failed`。
+- 退出码 5 也可能来自 Claude Code 本身；看 stderr 里有没有 `network check failed`（提示切成中文时这几个词仍是英文）。
 
 ### 环境变量与参数
 
@@ -554,6 +554,18 @@ VS Code 里的 Claude Code 扩展只认 VS Code 启动时环境中的 `CLAUDE_CO
 - macOS 上 `code` 命令把整个环境交给 `open --env`，这些值会短暂出现在进程列表里。
 - 已在 macOS 上用 VS Code 1.139.1 和 Claude Code 扩展 2.1.286 验证；它依赖未公开的行为，运行时会打印提示。需要 `code` 命令在 `PATH` 上（在 VS Code 里运行 “Shell Command: Install 'code' command in PATH”）。
 
+### 提示语言
+
+提示、帮助和报错默认是英文。`multi-claude lang zh` 把本机之后运行的命令都切成中文，`multi-claude lang en` 切回英文，`multi-claude lang` 显示当前语言和由谁决定。环境变量 `MULTI_CLAUDE_LANG=en` 或 `zh` 优先于这个设置，可只对一条命令或一个终端生效。不跟随系统语言。
+
+以下内容保持英文：表头、状态取值、`--json` 的键名（`doctor --json` 的 `message` 跟随语言，按 `id`、`level` 判断的脚本不受影响）、写进文件的内容（启动命令、shell 配置文件、`config.json`）、`multi-claude` 本身运行不了时启动命令打印的报错，以及启动前网络检查失败提示里的 `network check failed` 字样（方便脚本照旧查找）。
+
+```sh
+multi-claude lang zh                       # 以后都用中文
+MULTI_CLAUDE_LANG=en multi-claude doctor   # 只这一条命令用英文
+multi-claude lang                          # 显示当前语言和来源
+```
+
 ### 诊断与补全
 
 `multi-claude doctor` 只读检查：配置与未完成的迁移；`claude` 和启动命令目录是否在 `PATH` 中；每个启动命令是否最新、有没有被同名文件遮住；账号目录是否存在、权限是否为 `0700`；默认账号的软链；断开的共享软链；是否有登录；以及 `ANTHROPIC_API_KEY` 这类会覆盖账号登录的变量。每个问题都附修复命令。有错误时退出码为 1；`--json` 输出供脚本使用。
@@ -684,6 +696,7 @@ multi-claude remove main         # 注销账号
 | `multi-claude artifacts [名称] [--grep 文字] [--limit N] [--path] [--cmd] [--no-local] [--json]` | 列出所有账号的会话里发布过的 artifact，最近的在前，并标出所属账号；`--path` 附本地源文件，`--cmd` 附续聊命令。登记过的本地清单里的页面一并列出，`--no-local` 时不列 |
 | `multi-claude artifacts --add-index 文件 \| --remove-index 文件 \| --indexes` | 登记、撤销或查看 `artifacts` 要列出页面的本地清单 |
 | `multi-claude statusline install\|uninstall 文件` | 包装设置文件里的 statusLine 命令，让 `usage` 拿到更新的数值；或还原它 |
+| `multi-claude lang [en\|zh]` | 显示或设置提示语言（见[提示语言](#提示语言)） |
 | `multi-claude completion --install\|--uninstall [SHELL]` | 往 shell 配置文件加上 Tab 补全（升级后自动跟上），或删掉 |
 | `multi-claude completion bash\|zsh\|fish\|powershell` | 输出 shell 补全脚本 |
 
