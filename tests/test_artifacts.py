@@ -404,6 +404,27 @@ class CliTest(ArtifactTestCase):
         self.assertIn("  claude-b --resume {}  (start directory unknown; project".format(OTHER), out)
         self.assertNotIn("--resume", self.ok("artifacts").out)
 
+    def test_cmd_uses_the_directory_of_the_session_file(self):
+        # 方案 fix-sessions-resume-dir：在子目录或换目录前发布的，续聊命令仍要进到会话记录所在项目的目录
+        self.encoded = sessions.encode(self.project)
+        sub = os.path.join(self.project, "sub")
+        start = json.dumps({"type": "user", "cwd": self.project}) + "\n"
+        self.session(self.dir_a, self.publish(URL1, cwd=sub), start)
+        item = self.listing()[URL1]
+        self.assertEqual(item["directory"], sub)
+        self.assertEqual(item["resume"], "cd {} && claude-a --resume {}".format(self.project, SID))
+        self.assertIn("claude-a --resume " + SID, self.ok("artifacts", "--cmd").out)
+        # 记录里没有相符的目录时，仍用发布时的目录
+        self.session(self.dir_a, json.dumps({"type": "user", "cwd": self.tmp}) + "\n", self.publish(URL1, cwd=sub))
+        self.assertEqual(self.listing()[URL1]["resume"], "cd {} && claude-a --resume {}".format(sub, SID))
+
+    def test_cmd_when_the_main_session_file_is_gone(self):
+        self.encoded = sessions.encode(self.project)
+        sub = os.path.join(self.project, "sub")
+        path = os.path.join(self.project_dir(self.dir_a), SID, "subagents", "agent-1.jsonl")
+        self.write(path, self.publish(URL1, cwd=sub))
+        self.assertEqual(self.listing()[URL1]["resume"], "cd {} && claude-a --resume {}".format(sub, SID))
+
     def test_path_option(self):
         source = os.path.join(self.tmp, "page.html")
         self.write(source, "<p>")

@@ -6,6 +6,7 @@
 
 import argparse
 import difflib
+import functools
 import json
 import os
 import platform as py_platform
@@ -2811,7 +2812,8 @@ def cmd_sessions(name: Optional[str], grep: Optional[str], limit: Optional[int],
     show_cmd 只影响文本输出：为真时才打印续聊命令。JSON 输出始终带 resume 字段，不受它影响。
 
     会把会话标题或首条提问的开头打印出来（这是对话内容的片段），不保存、不联网、不读凭据。
-    同一会话 ID 在多个账号里各有一份时（handoff 复制过）各列一行，不合并。
+    同一会话 ID 在多个账号里各有一份时（handoff 复制过）各列一行，不合并。同一账号里有多份时
+    （会话中途换过目录）也各列一行，并标出哪份最新、哪份是旧副本（方案 fix-sessions-resume-dir）。
     """
     if limit is not None and limit < 0:
         raise UsageError(_("--limit must be 0 or more"))
@@ -2831,14 +2833,18 @@ def cmd_sessions(name: Optional[str], grep: Optional[str], limit: Optional[int],
             return accounts.EXIT_ERROR
     entries = []
     skipped = 0
+    copies = {}
     needle = grep.casefold() if grep else None
     for source in sources:
         found, unreadable = sessions.list_sessions(source.directory)
         skipped += unreadable
+        # 必须在 --grep、--limit 之前算：另一份被滤掉后就看不出这份是旧副本了
+        copies.update(sessions.copy_states(found))
         for session in found:
             full_title = sessions.clean_title(session.title, len(session.title))
             if needle is not None and not any(needle in text.casefold() for text in (
-                    full_title, session.directory or session.project, session.session_id)):
+                    full_title, session.directory or session.project, session.start_directory or "",
+                    session.session_id)):
                 continue
             entries.append((source, session, full_title))
     entries.sort(key=lambda entry: (-entry[1].updated.timestamp(), entry[0].name, entry[1].session_id))
@@ -2852,9 +2858,11 @@ def cmd_sessions(name: Optional[str], grep: Optional[str], limit: Optional[int],
     if as_json:
         _print_json({"schema_version": 1, "sessions": [{
             "account": source.name, "registered": source.registered, "directory": session.directory,
+            "start_directory": session.start_directory,
             "project": session.project, "session_id": session.session_id,
             "title": sessions.clean_title(full_title, _TITLE_JSON_CHARS), "title_source": session.title_source,
             "created": _iso(session.created), "updated": _iso(session.updated), "file": session.path,
+            "size": session.size, "copy": copies.get(session.path),
             "resume": _resume_command(source, session)} for source, session, full_title in entries],
             "total": total, "skipped": skipped})
         return accounts.EXIT_OK
@@ -2865,6 +2873,7 @@ def cmd_sessions(name: Optional[str], grep: Optional[str], limit: Optional[int],
     header = ["TITLE", "ACCOUNT", "CREATED", "UPDATED", "SESSION ID"]  # i18n: keep
     rows = []
     commands = []
+    notes = [_session_note(session, copies.get(session.path), show_cmd) for _source, session, _title in entries]
     for source, session, full_title in entries:
         rows.append([sessions.clean_title(full_title, _TITLE_TEXT_CHARS) or "-", source.name,
                      _local_minute(session.created), _local_minute(session.updated), session.session_id])
@@ -2873,14 +2882,19 @@ def cmd_sessions(name: Optional[str], grep: Optional[str], limit: Optional[int],
             resume += _("  (start directory unknown; project {})").format(
                 sessions.clean_title(session.project, len(session.project)))
         commands.append(resume)
-    if not show_cmd:
-        for line in _aligned([header] + rows):
-            print(line)
-    else:
+    if show_cmd:
         # 续聊命令里总有 --resume <会话ID>（目录未知时也有），带 --cmd 时两种排版都去掉 SESSION ID 列，
         # 免得同一串 ID 在一条会话里出现两次；不带 --cmd 时它是唯一能看到 ID 的地方，必须保留。
         header = header[:-1]
         rows = [row[:-1] for row in rows]
+    if any(notes):
+        # 说明单独成列，不接在命令后面：整行命令要能直接复制执行。没有要说明的会话时不加这一列
+        header = header + ["NOTE"]  # i18n: keep
+        rows = [row + [note or "-"] for row, note in zip(rows, notes)]
+    if not show_cmd:
+        for line in _aligned([header] + rows):
+            print(line)
+    else:
         # 续聊命令很长：整张表（表头与数据行，不含末尾的截断提示）放得下终端宽度才并成 CMD 列，
         # 否则命令在窄终端里会从中间折行，比单独一行更难读、也更难复制。按整张表决定，不逐行切换。
         wide = _aligned([header + ["CMD"]] + [row + [command] for row, command in zip(rows, commands)])
@@ -2896,6 +2910,17 @@ def cmd_sessions(name: Optional[str], grep: Optional[str], limit: Optional[int],
     if total > len(entries):
         print(_("showing {} of {} sessions; use --limit 0 for all, or --grep TEXT to narrow").format(len(entries), total))
     return accounts.EXIT_OK
+
+
+def _session_note(session: sessions.SessionInfo, copy: Optional[str], show_start: bool) -> str:
+    """NOTE 列的内容；没有要说明的返回空串。大小用来辨认被误开续写过、时间反而更新的旧副本。"""
+    parts = []
+    if copy is not None:
+        parts.append("{} copy, {:.1f} MB".format(copy, session.size / 1e6))  # i18n: keep
+    if show_start and session.start_directory is not None and session.start_directory != session.directory:
+        start = session.start_directory if platform.IS_WINDOWS else _tilde_path(session.start_directory)
+        parts.append("started in {}".format(start))  # i18n: keep
+    return "; ".join(parts)
 
 
 _ARTIFACTS_TEXT_LIMIT = 30
@@ -3144,6 +3169,19 @@ def cmd_artifacts_indexes() -> int:
     return accounts.EXIT_OK
 
 
+@functools.lru_cache(maxsize=None)
+def _recorded_directory(main_file: str, project: str) -> Optional[str]:
+    """从主会话记录里找属于 project 的目录；找不到或读不了时返回 None。
+
+    结果在本次运行内缓存：一个会话可能发布过很多 artifact，而换过目录的大文件每找一次都要通读。
+    """
+    try:
+        directory = sessions.read_session(main_file).directory
+    except OSError:
+        return None
+    return directory if directory is not None and sessions.in_project(directory, project) else None
+
+
 def _artifact_resume(artifact: "artifacts.Artifact", by_name: dict, tilde: bool = False) -> str:
     """代表副本所在会话的续聊命令；子代理里发布的，续的是父会话。"""
     copy = artifact.representative
@@ -3151,7 +3189,11 @@ def _artifact_resume(artifact: "artifacts.Artifact", by_name: dict, tilde: bool 
     source = by_name[copy.account]
     # _resume_command 只读 session_id 与 directory，其余字段按真实值填，不编造
     main_file = os.path.join(source.directory, "projects", publish.project, publish.session_id + ".jsonl")
-    session = sessions.SessionInfo(publish.session_id, publish.cwd, publish.project, "", sessions.TITLE_NONE, None,
+    directory = publish.cwd
+    if directory is not None and not sessions.in_project(directory, publish.project):
+        # 发布时可能在子目录里，会话也可能中途换过目录：发布时的目录不一定能找到这份会话记录
+        directory = _recorded_directory(main_file, publish.project) or directory
+    session = sessions.SessionInfo(publish.session_id, directory, publish.project, "", sessions.TITLE_NONE, None,
                                    artifact.last_published or _EPOCH, main_file)
     resume = _resume_command(source, session, tilde=tilde)
     if publish.cwd is None and tilde:
@@ -3173,7 +3215,7 @@ def _artifact_json(artifact: "artifacts.Artifact", by_name: dict) -> dict:
 
 
 def _resume_command(source: _SessionSource, session: sessions.SessionInfo, tilde: bool = False) -> str:
-    """续聊命令。Claude 按当前目录找会话，所以先 cd 到会话启动时的目录；目录未知时只给后半段。
+    """续聊命令。Claude 按当前目录找会话，所以先 cd 到会话记录所在项目目录对应的目录；目录未知时只给后半段。
 
     tilde 为真时把主目录写成 ~，只用于给人看的文本输出；JSON 的 resume 字段保持绝对路径。
     """

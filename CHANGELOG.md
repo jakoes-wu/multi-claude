@@ -6,6 +6,21 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `sessions` shows a `NOTE` column when one account has several files of the
+  same session (`newest copy` / `old copy` with the file size) and, with
+  `--cmd`, when a session was started in another directory. `--json` adds
+  `start_directory`, `copy` and `size`; `--grep` also matches the directory
+  the session was started in.
+
+### Fixed
+
+- `sessions --cmd` and `artifacts --cmd` (and `directory` of `sessions --json`
+  and `resume` of both) use the directory the session file belongs to. A
+  session continued in another directory got a command for the directory it
+  was started in, which opened the old copy left there.
+
 ## [0.24.0] - 2026-12-19
 
 ### Added

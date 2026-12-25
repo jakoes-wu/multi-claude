@@ -61,9 +61,12 @@ steps to reproduce. You should receive a reply within a week.
   Clash configuration files it finds, and tries only addresses on this
   machine. `MULTI_CLAUDE_SKIP_NETCHECK=1` skips the check for one launch.
 - One command prints conversation content: `multi-claude sessions` reads the
-  start and the end of each session file (`projects/*/*.jsonl`) and prints
-  each session's title, or the beginning of its first prompt when it has no
-  title, to the terminal (or to stdout with `--json`). Control characters
+  start and the end of each session file (`projects/*/*.jsonl`), and the
+  rest of a file only to find the directory it belongs to when neither end
+  shows it. It prints each session's title, or the beginning of its first
+  prompt when it has no title, to the terminal (or to stdout with
+  `--json`). With `--cmd` or `--json` it also prints the directory to
+  resume in and the directory the session was started in. Control characters
   are removed before printing. Nothing is saved or sent anywhere; no
   credential is read.
 - `multi-claude artifacts` reads the session files of every account and

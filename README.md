@@ -444,12 +444,13 @@ multi-claude sessions --grep importer --cmd
 ```
 
 - `--cmd` puts the resume command in a `CMD` column when the whole table fits the width of the terminal; otherwise each command goes on its own line below its session. The `SESSION ID` column is left out, since each command ends with the session id. The home directory is written as `~`. When the output is piped, the width counts as 80 columns unless `COLUMNS` is set.
-- It shows the 30 most recent sessions; `--limit N` changes that and `--limit 0` shows all. `--json` prints every match with the full fields (`directory`, `created`, `updated`, `title_source`, `file`, `resume`). `conversations` is another name for the same command.
+- It shows the 30 most recent sessions; `--limit N` changes that and `--limit 0` shows all. `--json` prints every match with the full fields (`directory`, `created`, `updated`, `title_source`, `file`, `resume`, `start_directory`, `copy`, `size`). `conversations` is another name for the same command.
 - The title is the session's name in Claude Code; a session without one shows the beginning of its first prompt, and `-` if it has no prompt at all. Times are local. `UPDATED` is the time of the last message, or the file's modification time when the session has no timestamps.
 - A `~/.claude` that has not been turned into an account is listed as `default`.
 - A session copied with `handoff` appears once per account that has a copy.
-- The command is read-only and stays on this machine: it reads the start and the end of each session file, prints the title (a piece of your conversation) to the terminal, and saves or sends nothing. It does not list subagent transcripts.
-- If the directory a session was started in no longer exists, the `cd` in the resume command fails; `claude --resume` only finds a session from the directory it was started in.
+- When a session is continued in another directory, Claude Code copies its file to that directory's project folder and leaves an old copy behind. Each file is listed with the command for its own directory, and a `NOTE` column tells the copies in one account apart: `newest copy` or `old copy` (by `UPDATED`), with the file size. If you continued an old copy by mistake, it can become the newest by time; the size helps to tell. With `--cmd` the column also shows `started in DIR` when the session was started in another directory. The column is left out when there is nothing to note.
+- The command is read-only and stays on this machine: it reads the start and the end of each session file (and the rest only when neither shows the directory the file belongs to), prints the title (a piece of your conversation) to the terminal, and saves or sends nothing. It does not list subagent transcripts.
+- If the directory a session file belongs to no longer exists, the `cd` in the resume command fails; `claude --resume` only finds a session from that directory.
 
 ### Finding an artifact
 

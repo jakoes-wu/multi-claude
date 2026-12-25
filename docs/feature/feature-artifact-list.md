@@ -161,6 +161,7 @@ owner(A, project, relpath, offset, before=+∞, top=True):
 - `--grep`：不区分大小写，匹配标题、说明、URL、目录（或项目目录名）、源文件路径、会话 ID。
 - 排序：`last_published` 新的在前，再按 URL。`--limit` 规则同 `sessions`：文本默认 30，`--json` 默认全部，0 为全部，负数报用法错误。
 - 文本表头 `TITLE  ACCOUNT  UPDATED  URL`；`ACCOUNT` 在 `uncertain` 时写成各账号用 `,` 连接再加 ` ?`（如 `us,icloud ?`），表下加一行说明 `? = owner unknown: the session was copied with handoff before multi-claude recorded handoffs`。
+- （2026-12-24 修订：发布时的 `cwd` 不属于该项目目录时，续聊命令改用主会话记录里相符的目录，见 `docs/bugfix/fix-sessions-resume-dir.md` §8.1；`--json` 的 `directory` 不变。）
 - `--cmd`：每行下方缩进打印续聊命令。复用 `_resume_command` 不改它：用代表副本所在账号的 `_SessionSource`，并用代表副本的真实值构造 `sessions.SessionInfo(session_id, directory, project, "", TITLE_NONE, None, last_published 或 epoch, 主会话文件路径)`（`_resume_command` 只读 `session_id` 与 `directory`，`cli.py:1874-1878`）。子代理里发布的，`session_id` 是父会话 ID。`directory` 为 None 时同 `sessions` 追加 `(start directory unknown; project …)`。不做 `sessions --cmd` 那样的宽表合并（URL 列已占宽）。
 - `--path`（2026-10-15 用户追加）：每行下方缩进打印代表副本的 `path`（过 `clean_title`），文件不存在时追加 `  (missing)`，没有路径时打印 `  (no source file)`；与 `--cmd` 同时给时路径在前。只影响文本输出。
 - `--json`：`{"schema_version": 1, "artifacts": [...], "total": N, "skipped": K}`，每项含 `url`、`title`、`description`、`accounts`、`ownership`、`first_published`、`last_published`、`publishes`、`directory`、`project`、`session_id`、`path`、`path_exists`、`audience`、`resume`。
