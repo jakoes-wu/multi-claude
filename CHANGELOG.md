@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-24
+
 ### Added
 
 - `sessions` shows a `NOTE` column when one account has several files of the
@@ -527,7 +529,8 @@ First release (macOS and Linux).
   program (`.../@anthropic-ai/claude-code/bin/claude.exe`) and the Linux
   systemd user service of the background supervisor.
 
-[Unreleased]: https://github.com/jakoes-wu/multi-claude/compare/v0.24.0...HEAD
+[Unreleased]: https://github.com/jakoes-wu/multi-claude/compare/v0.25.0...HEAD
+[0.25.0]: https://github.com/jakoes-wu/multi-claude/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/jakoes-wu/multi-claude/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/jakoes-wu/multi-claude/compare/v0.22.1...v0.23.0
 [0.22.1]: https://github.com/jakoes-wu/multi-claude/compare/v0.22.0...v0.22.1
