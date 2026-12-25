@@ -40,6 +40,7 @@
 | 查国家断线重试一次 | strict 启动前检查查出口国家时，连接被对方中途断开（含代理回 502/503/504）立即重试一次；超时、国家不符、证书错误仍立即失败；`netcheck NAME` 显示第一次失败原因 | `feature-netgate-retry.md` | v0.22.1（PR #74） |
 | 启动被拒提示改可读 | strict 启动前检查失败时，首行直说 Claude Code 没有启动及原因，按失败类别给可能原因与修法和 `netcheck NAME` 诊断命令；检查项改用好懂的名字，开着 Clash TUN 时不再写 direct；原始报错只留异常类名；跳过一次标“不建议”；`netcheck NAME` 输出同步 | `feature-netgate-readable.md` | v0.23.0（PR #76） |
 | 提示可切中文 | 提示、帮助、报错可切中文（`multi-claude lang` / `MULTI_CLAUDE_LANG`，默认英文、不跟随系统语言）；帮助与网络检查失败提示按显示宽度对齐；表头、状态取值、`--json` 键名、写进文件的内容保持英文 | `feature-i18n-zh.md` | v0.24.0（PR #79） |
+| 续聊命令进对目录 | 会话中途换过目录时，`sessions --cmd`、`artifacts --cmd` 进入会话记录所在的目录；同一账号里的多份记录标出最新与旧副本（`NOTE` 列），`--json` 加 `start_directory`、`copy`、`size` | `fix-sessions-resume-dir.md` | v0.25.0（PR #81） |
 | 补全与 JSON | `completion bash/zsh/fish`；`list --json`、`list --names` | 同上 | v0.2.0（PR #4） |
 | 清除鉴权覆盖变量 | 启动命令默认 `unset` 四个鉴权变量 | 同上 | v0.2.0（PR #4） |
 

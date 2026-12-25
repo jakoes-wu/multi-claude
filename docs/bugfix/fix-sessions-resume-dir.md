@@ -1,6 +1,6 @@
 # 换过目录的会话，续聊命令指向旧副本
 
-> 2026-12-24 注记：已落地。`src/multi_claude/sessions.py:60`（`in_project`）、`:294`（`copy_states`）、`:346`（`_resume_directory`）、`:361`（`_find_project_cwd`）；`src/multi_claude/cli.py:2915`（`_session_note`）、`:3173`（`_recorded_directory`）。本机 macOS 全量 813 个用例无失败、23 个按环境跳过；新用例放到基线源码上，10 个里 9 个失败，剩下的 R5 验证“保持原行为”，基线上也应通过。Linux 由 CI 跑全量。Windows 的 CI 只跑 `test_windows` 与 `test_launchgate`，不含本次用例，Windows 上的 `NOTE` 列与目录选择未实测。基线：main `d984b26`（v0.24.0），下文行号都以它为准。
+> 2026-12-24 注记：已落地，随 v0.25.0 发布（PR #81 合入 main `8a4adf0`）。`src/multi_claude/sessions.py:60`（`in_project`）、`:294`（`copy_states`）、`:346`（`_resume_directory`）、`:361`（`_find_project_cwd`）；`src/multi_claude/cli.py:2915`（`_session_note`）、`:3173`（`_recorded_directory`）。本机 macOS 全量 813 个用例无失败、23 个按环境跳过；新用例放到基线源码上，10 个里 9 个失败，剩下的 R5 验证“保持原行为”，基线上也应通过。Linux 由 CI 跑全量。Windows 的 CI 只跑 `test_windows` 与 `test_launchgate`，不含本次用例，Windows 上的 `NOTE` 列与目录选择未实测。基线：main `d984b26`（v0.24.0），下文行号都以它为准。
 
 ## 1. 背景
 
