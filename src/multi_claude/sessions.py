@@ -355,7 +355,11 @@ def _resume_directory(handle, head: "_Head", tail: List[dict], project: str) -> 
         if _usable_cwd(cwd) and in_project(cwd, project):
             return cwd
     # 全文都没有相符的目录时退回启动目录：没有证据说明它错，不把原本可用的命令改成“目录未知”
-    return _find_project_cwd(handle, project) or head.cwd
+    try:
+        return _find_project_cwd(handle, project) or head.cwd
+    except OSError:
+        # 头尾已经读到，标题与时间都有；只是中间读不了，不能让整条会话从列表里消失
+        return head.cwd
 
 
 def _find_project_cwd(handle, project: str) -> Optional[str]:

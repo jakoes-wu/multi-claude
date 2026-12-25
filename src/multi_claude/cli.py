@@ -3190,13 +3190,13 @@ def _artifact_resume(artifact: "artifacts.Artifact", by_name: dict, tilde: bool 
     # _resume_command 只读 session_id 与 directory，其余字段按真实值填，不编造
     main_file = os.path.join(source.directory, "projects", publish.project, publish.session_id + ".jsonl")
     directory = publish.cwd
-    if directory is not None and not sessions.in_project(directory, publish.project):
-        # 发布时可能在子目录里，会话也可能中途换过目录：发布时的目录不一定能找到这份会话记录
+    if directory is None or not sessions.in_project(directory, publish.project):
+        # 发布那一行可能没有可信的目录；也可能是在子目录里发布、会话中途换过目录，发布时的目录找不到这份会话记录
         directory = _recorded_directory(main_file, publish.project) or directory
     session = sessions.SessionInfo(publish.session_id, directory, publish.project, "", sessions.TITLE_NONE, None,
                                    artifact.last_published or _EPOCH, main_file)
     resume = _resume_command(source, session, tilde=tilde)
-    if publish.cwd is None and tilde:
+    if directory is None and tilde:
         resume += _("  (start directory unknown; project {})").format(
             sessions.clean_title(publish.project, len(publish.project)))
     return resume

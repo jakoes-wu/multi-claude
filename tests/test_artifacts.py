@@ -414,6 +414,12 @@ class CliTest(ArtifactTestCase):
         self.assertEqual(item["directory"], sub)
         self.assertEqual(item["resume"], "cd {} && claude-a --resume {}".format(self.project, SID))
         self.assertIn("claude-a --resume " + SID, self.ok("artifacts", "--cmd").out)
+        # 发布那一行没有可信的目录：会话记录里有相符的就用它，不报“目录未知”
+        self.session(self.dir_a, start, self.publish(URL1, cwd="relative/dir"))
+        item = self.listing()[URL1]
+        self.assertEqual((item["directory"], item["resume"]),
+                         (None, "cd {} && claude-a --resume {}".format(self.project, SID)))
+        self.assertNotIn("start directory unknown", self.ok("artifacts", "--cmd").out)
         # 记录里没有相符的目录时，仍用发布时的目录
         self.session(self.dir_a, json.dumps({"type": "user", "cwd": self.tmp}) + "\n", self.publish(URL1, cwd=sub))
         self.assertEqual(self.listing()[URL1]["resume"], "cd {} && claude-a --resume {}".format(sub, SID))

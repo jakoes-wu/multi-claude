@@ -423,6 +423,12 @@ class ResumeDirectoryTest(SessionsTestCase):
         self.assertEqual(self.one()["resume"], "cd /w/a && claude-a --resume " + SID1)
         self.assertNotIn("NOTE", self.ok("sessions", "--cmd").out)
 
+    def test_r5b_read_error_during_the_scan_keeps_the_session(self):
+        path = self.make(self.dir_a, SID1, [user("q", cwd="/w/a"), ai("T")], project="-w-b")
+        with mock.patch.object(sessions, "_find_project_cwd", side_effect=OSError("bad sector")):
+            session = sessions.read_session(path)
+        self.assertEqual((session.directory, session.title), ("/w/a", "T"))
+
     def test_r6_note_column(self):
         self.moved()
         self.make(self.dir_a, SID2, [user("q", ts="2026-09-01T00:00:00.000Z"), ai("Plain")])
