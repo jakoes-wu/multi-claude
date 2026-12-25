@@ -9,6 +9,7 @@ import shlex
 import shutil
 import sys
 import unittest
+from unittest import mock
 
 from helpers import SRC, CliTestCase
 
@@ -156,6 +157,7 @@ class ListingTest(SessionsTestCase):
             "account": "a", "registered": True, "directory": "/w/proj", "project": "-w-proj", "session_id": SID1,
             "title": "Named", "title_source": "custom", "created": "2026-10-01T02:00:00Z",
             "updated": "2026-10-01T03:30:00Z", "file": path,
+            "start_directory": "/w/proj", "copy": None, "size": os.path.getsize(path),
             "resume": "cd /w/proj && claude-a --resume " + SID1}]})
 
     def test_same_update_time_orders_by_account_then_id(self):
@@ -281,9 +283,9 @@ class FieldFallbackTest(SessionsTestCase):
         self.assertEqual((row["directory"], row["created"], row["updated"]),
                          ("/w/proj", None, "2026-10-01T06:00:00Z"))
         self.make(self.dir_a, SID1, [huge, assistant("2026-10-01T06:00:00.000Z", cwd="/w/later")])
+        # 头尾都看不到相符的目录时往下通读，第一行再长也找得到（方案 fix-sessions-resume-dir）
         row = self.one()
-        self.assertIsNone(row["directory"])
-        self.assertEqual(row["resume"], "claude-a --resume " + SID1)
+        self.assertEqual((row["directory"], row["start_directory"]), ("/w/proj", None))
 
     def test_t5c_cwd_with_a_newline_is_not_used(self):
         self.make(self.dir_a, SID1, [user("q", cwd="/w/pr\noj"), assistant("2026-10-01T05:00:00.000Z"), ai("T")])
@@ -360,6 +362,125 @@ class FieldFallbackTest(SessionsTestCase):
         data = json.loads(result.out)
         self.assertEqual(([row["session_id"] for row in data["sessions"]], data["skipped"]), ([SID1], 1))
         self.assertIn("skipped 1 session file(s) that could not be read", result.err)
+
+
+class ResumeDirectoryTest(SessionsTestCase):
+    """方案 fix-sessions-resume-dir：会话中途换过目录，记录被复制到新目录的项目目录里接着写。"""
+    ENV = {"TZ": "UTC", "COLUMNS": "60"}
+
+    def moved(self, account_dir=None, sid=SID1):
+        """/w/a 里开、/w/b 里续：旧副本在 -w-a；新的一份在 -w-b，/w/b 只出现在文件中间。返回 (旧, 新) 路径。"""
+        account_dir = account_dir or self.dir_a
+        start = [user("q", cwd="/w/a"), ai("Old title")]
+        old = self.make(account_dir, sid, start, project="-w-a")
+        new = self.make(account_dir, sid, start + [
+            padding(sessions.HEAD_BUDGET), user("moved", cwd="/w/b", ts="2026-10-02T02:00:00.000Z"),
+            padding(sessions.TAIL_BYTES), assistant("2026-10-03T02:00:00.000Z", cwd="/w/b/sub"), ai("New title")],
+            project="-w-b")
+        return old, new
+
+    def test_r1_r3_moved_session(self):
+        old, new = self.moved()
+        rows = {row["file"]: row for row in self.listing()["sessions"]}
+        self.assertEqual([(rows[path]["directory"], rows[path]["start_directory"], rows[path]["copy"], rows[path]["size"],
+                           rows[path]["resume"]) for path in (old, new)],
+                         [("/w/a", "/w/a", "old", os.path.getsize(old), "cd /w/a && claude-a --resume " + SID1),
+                          ("/w/b", "/w/a", "newest", os.path.getsize(new), "cd /w/b && claude-a --resume " + SID1)])
+
+    def test_r2_directory_from_the_tail(self):
+        path = self.make(self.dir_a, SID1, [user("q", cwd="/w/a"), assistant("2026-10-01T03:00:00.000Z", cwd="/w/b"),
+                                            assistant("2026-10-01T04:00:00.000Z", cwd="/w/c")], project="-w-b")
+        with mock.patch.object(sessions, "_find_project_cwd", side_effect=AssertionError("full scan")):
+            self.assertEqual(sessions.read_session(path).directory, "/w/b")
+        # 只有一份记录：不标副本，但仍说明启动目录
+        self.assertIsNone(self.one()["copy"])
+        self.assertEqual(self.ok("sessions", "--cmd", env=self.ENV).out.splitlines()[1].split("  ")[-1],
+                         "started in /w/a")
+
+    def test_r3_ties_and_accounts(self):
+        records = [user("q", cwd="/w/a"), assistant("2026-10-01T03:00:00.000Z", cwd="/w/b")]
+        for project in ("-w-a", "-w-b"):
+            self.make(self.dir_a, SID1, records, project=project)
+            self.make(self.dir_b if project == "-w-b" else self.dir_a, SID2, records, project=project)
+        self.assertEqual([(row["session_id"], row["copy"]) for row in self.listing("a")["sessions"]],
+                         [(SID1, "newest"), (SID1, "newest"), (SID2, None)])
+        self.assertEqual([row["copy"] for row in self.listing("b")["sessions"]], [None])
+
+    def test_r4_only_top_level_cwd_counts(self):
+        nested = {"type": "user", "cwd": "/w/a", "toolUseResult": {"cwd": "/w/b"}}
+        filler = [padding(sessions.HEAD_BUDGET), b'{"cwd": "/w/b", broken\n', nested]
+        tail = [padding(sessions.TAIL_BYTES), assistant("2026-10-01T04:00:00.000Z", cwd="/w/c")]
+        half = b'{"type": "user", "cwd": "/w/b", "mess'
+        self.make(self.dir_a, SID1, [user("q", cwd="/w/a")] + filler + tail, project="-w-b", raw_tail=half)
+        self.assertEqual(self.one()["directory"], "/w/a")
+        self.make(self.dir_a, SID1, [user("q", cwd="/w/a")] + filler + [user("real", cwd="/w/b")] + tail,
+                  project="-w-b", raw_tail=half)
+        self.assertEqual(self.one()["directory"], "/w/b")
+
+    def test_r5_no_matching_directory_keeps_the_first_one(self):
+        self.make(self.dir_a, SID1, [user("q", cwd="/w/a"), assistant("2026-10-01T03:00:00.000Z", cwd="/w/c")],
+                  project="-w-b")
+        self.assertEqual(self.one()["resume"], "cd /w/a && claude-a --resume " + SID1)
+        self.assertNotIn("NOTE", self.ok("sessions", "--cmd").out)
+
+    def test_r5b_read_error_during_the_scan_keeps_the_session(self):
+        path = self.make(self.dir_a, SID1, [user("q", cwd="/w/a"), ai("T")], project="-w-b")
+        with mock.patch.object(sessions, "_find_project_cwd", side_effect=OSError("bad sector")):
+            session = sessions.read_session(path)
+        self.assertEqual((session.directory, session.title), ("/w/a", "T"))
+
+    def test_r6_note_column(self):
+        self.moved()
+        self.make(self.dir_a, SID2, [user("q", ts="2026-09-01T00:00:00.000Z"), ai("Plain")])
+        note_new, note_old = "newest copy, 1.1 MB", "old copy, 0.0 MB"
+        old, new, plain = ("cd /w/a && claude-a --resume " + SID1, "cd /w/b && claude-a --resume " + SID1,
+                           "cd /w/proj && claude-a --resume " + SID2)
+        times = {"new": "a        2026-10-01 02:00  2026-10-03 02:00  ", "old": "a        2026-10-01 02:00  2026-10-01 02:00  ",
+                 "plain": "a        2026-09-01 00:00  2026-09-01 00:00  "}
+        self.assertEqual(self.ok("sessions", env=self.ENV).out.splitlines(), [
+            "TITLE      ACCOUNT  CREATED           UPDATED           SESSION ID                            NOTE",
+            "New title  " + times["new"] + SID1 + "  " + note_new,
+            "Old title  " + times["old"] + SID1 + "  " + note_old,
+            "Plain      " + times["plain"] + SID2 + "  -"])
+        note_new += "; started in /w/a"
+        # 命令单独一行，后面不带任何说明，可以整行复制执行
+        self.assertEqual(self.ok("sessions", "--cmd", env=self.ENV).out.splitlines(), [
+            "TITLE      ACCOUNT  CREATED           UPDATED           NOTE",
+            "New title  " + times["new"] + note_new, "  " + new,
+            "Old title  " + times["old"] + note_old, "  " + old,
+            "Plain      " + times["plain"] + "-", "  " + plain])
+        width = len(note_new) + 2
+        self.assertEqual(self.ok("sessions", "--cmd", env=dict(self.ENV, COLUMNS="300")).out.splitlines(), [
+            "TITLE      ACCOUNT  CREATED           UPDATED           " + "NOTE".ljust(width) + "CMD",
+            "New title  " + times["new"] + note_new.ljust(width) + new,
+            "Old title  " + times["old"] + note_old.ljust(width) + old,
+            "Plain      " + times["plain"] + "-".ljust(width) + plain])
+
+    def test_r7_filters_keep_the_copy_state(self):
+        old, new = self.moved()
+        self.assertEqual([(row["file"], row["copy"]) for row in self.listing("--grep", "Old title")["sessions"]],
+                         [(old, "old")])
+        self.assertEqual([(row["file"], row["copy"]) for row in self.listing("--limit", "1")["sessions"]],
+                         [(new, "newest")])
+        # 新旧目录都搜得到新的那份
+        for text, files in (("/w/a", [new, old]), ("/w/b", [new])):
+            self.assertEqual([row["file"] for row in self.listing("--grep", text)["sessions"]], files)
+
+    def test_r8_matching_first_directory_is_not_scanned(self):
+        path = self.make(self.dir_a, SID1, [user("q"), assistant("2026-10-01T03:00:00.000Z", cwd="/w/later")])
+        with mock.patch.object(sessions, "_find_project_cwd", side_effect=AssertionError("full scan")):
+            self.assertEqual(sessions.read_session(path).directory, "/w/proj")
+
+    def test_r10_long_paths(self):
+        first, second = "/w/" + "a" * 220, "/w/" + "b" * 220
+        project = sessions.encode(second)[:sessions.ENCODED_LIMIT] + "-1abc2"
+        self.assertTrue(sessions.in_project(second, project))
+        self.assertFalse(sessions.in_project(first, project))
+        path = self.make(self.dir_a, SID1, [user("q", cwd=second)], project=project)
+        with mock.patch.object(sessions, "_find_project_cwd", side_effect=AssertionError("full scan")):
+            self.assertEqual(sessions.read_session(path).directory, second)
+        self.make(self.dir_a, SID1, [user("q", cwd=first), user("moved", cwd=second)], project=project)
+        self.assertEqual(self.one()["directory"], second)
 
 
 class SourcesTest(SessionsTestCase):

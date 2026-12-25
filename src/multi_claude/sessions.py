@@ -57,6 +57,18 @@ def encode(path: str) -> str:
     return re.sub(r"[^a-zA-Z0-9]", "-", path)
 
 
+def in_project(cwd: str, project: str) -> bool:
+    """在 cwd 里启动 Claude，用的是不是名为 project 的项目目录。
+
+    编码有损，不同目录可能对上同一个项目目录；cd 到哪一个，Claude 找到的都是同一份会话记录。
+    """
+    encoded = encode(cwd)
+    if len(encoded) <= ENCODED_LIMIT:
+        return encoded == project
+    # 超长路径的后缀是 Claude 内部哈希，只能比截断后的前缀（同 project_dir）
+    return project.startswith(encoded[:ENCODED_LIMIT] + "-")
+
+
 def cwd_variants(environ: Dict[str, str]) -> List[str]:
     """Claude 编码时用的是物理路径还是 $PWD 没有核实，两种都试；$PWD 必须与当前目录是同一个目录。"""
     variants = [os.getcwd()]
@@ -213,10 +225,17 @@ TITLE_AI = "ai"
 TITLE_PROMPT = "prompt"
 TITLE_NONE = "none"
 
+# 同一账号里同一会话 ID 有多份记录时，每份的状态（方案 fix-sessions-resume-dir）
+COPY_NEWEST = "newest"
+COPY_OLD = "old"
+# 原始字节里的 "cwd": "…"，只用来快速挑出可能的行，是不是顶层字段还要解析整行确认
+_CWD_VALUE = re.compile(rb'"cwd"\s*:\s*("(?:[^"\\]|\\.)*")')
+
 
 class SessionInfo(NamedTuple):
     session_id: str
-    # 会话启动时的工作目录（续聊要先 cd 到这里）；会话文件里取不到可信的值时为 None
+    # 续聊要先 cd 到的目录：对应这份记录实际所在的项目目录，不一定是启动目录
+    # （中途换过目录的会话，记录会被复制到新目录的项目目录里）；取不到可信的值时为 None
     directory: Optional[str]
     # 磁盘上的项目目录名（编码后的工作目录，不可逆），directory 为 None 时用来提示用户
     project: str
@@ -229,6 +248,10 @@ class SessionInfo(NamedTuple):
     # 最后一行带时间戳的记录的时间（UTC）；取不到时退到文件修改时间
     updated: datetime
     path: str
+    # 会话最初启动时的目录（记录里第一个 cwd），只用于展示；拿它续聊可能打开旧副本
+    start_directory: Optional[str] = None
+    # 会话文件的字节数
+    size: int = 0
 
 
 def list_sessions(account_dir: str) -> Tuple[List[SessionInfo], int]:
@@ -268,8 +291,29 @@ def list_sessions(account_dir: str) -> Tuple[List[SessionInfo], int]:
     return found, skipped
 
 
+def copy_states(found: List[SessionInfo]) -> Dict[str, str]:
+    """同一账号里同一会话 ID 有多份记录时，返回 {会话文件路径: newest 或 old}；只有一份的不在结果里。
+
+    found 必须是一个账号的全部会话：先过滤再算，会漏掉另一份，看不出有副本。
+    按最后更新时间判断，并列的都算 newest。误开旧副本并续写后，旧副本的时间会变成最新，
+    所以调用方要把文件大小一起显示出来供用户辨认。
+    """
+    groups: Dict[str, List[SessionInfo]] = {}
+    for session in found:
+        groups.setdefault(session.session_id, []).append(session)
+    states = {}
+    for group in groups.values():
+        if len(group) > 1:
+            newest = max(session.updated for session in group)
+            for session in group:
+                states[session.path] = COPY_NEWEST if session.updated == newest else COPY_OLD
+    return states
+
+
 def read_session(path: str) -> SessionInfo:
-    """从一个会话文件取列表要用的字段；只读尾部一块和头部若干行，不通读文件。读不了时抛 OSError。
+    """从一个会话文件取列表要用的字段。读不了时抛 OSError。
+
+    只读尾部一块和头部若干行；仅当这两处都找不到属于本项目目录的 cwd 时，才往下通读找它。
 
     记录格式未写入官方文档：解析失败、不是对象、字段类型不符的行一律跳过，取不到的字段按 SessionInfo 的说明兜底。
     """
@@ -280,6 +324,7 @@ def read_session(path: str) -> SessionInfo:
         tail = [record for record in map(_record, handle.read(TAIL_BYTES).split(b"\n")) if record is not None]
         handle.seek(0)
         head = _scan_head(handle, has_tail_title=any(_title_of(record)[0] for record in tail))
+        directory = _resume_directory(handle, head, tail, project)
     tail_titles = _last_titles(tail)
     title, source = "", TITLE_NONE
     # 尾部窗口先于头部窗口；同一窗口内 custom 先于 ai（方案 §3、§5.1.2）
@@ -289,21 +334,54 @@ def read_session(path: str) -> SessionInfo:
         if candidate:
             title, source = candidate, candidate_source
             break
-    directory = head.cwd
-    if directory is None and not head.cwd_rejected:
-        # 头部没读到 cwd（第一个带 cwd 的行比头部额度还长）：会话中途可能换过目录，
-        # 只认编码后正好等于项目目录名的那个，它才是启动目录。
-        for record in tail:
-            cwd = record.get("cwd")
-            if _usable_cwd(cwd) and encode(cwd) == project:
-                directory = cwd
     updated = None
     for record in tail:
         updated = history._parse_time(record.get("timestamp")) or updated
     if updated is None:
         updated = datetime.fromtimestamp(stat.st_mtime, timezone.utc)
     return SessionInfo(os.path.basename(path)[:-len(".jsonl")], directory, project, title, source,
-                       head.created, updated, path)
+                       head.created, updated, path, head.cwd, stat.st_size)
+
+
+def _resume_directory(handle, head: "_Head", tail: List[dict], project: str) -> Optional[str]:
+    """续聊要进入的目录：Claude 按当前目录找会话，所以它必须对应记录所在的项目目录。
+
+    不能直接用第一个 cwd：会话换过目录后，那里只剩一份旧副本，cd 过去续聊会打开旧的。
+    """
+    if head.cwd_rejected or (head.cwd is not None and in_project(head.cwd, project)):
+        return head.cwd
+    for record in reversed(tail):
+        cwd = record.get("cwd")
+        if _usable_cwd(cwd) and in_project(cwd, project):
+            return cwd
+    # 全文都没有相符的目录时退回启动目录：没有证据说明它错，不把原本可用的命令改成“目录未知”
+    try:
+        return _find_project_cwd(handle, project) or head.cwd
+    except OSError:
+        # 头尾已经读到，标题与时间都有；只是中间读不了，不能让整条会话从列表里消失
+        return head.cwd
+
+
+def _find_project_cwd(handle, project: str) -> Optional[str]:
+    """从头通读，返回第一个属于 project 的 cwd；没有时返回 None。
+
+    会话之后可能又换到别的目录，正确的 cwd 只出现在文件中间，头尾都看不到。文件可能上百 MB，
+    所以先在原始字节里比对，对得上才解析整行，不逐行解析 JSON。
+    """
+    handle.seek(0)
+    for raw in handle:
+        for match in _CWD_VALUE.finditer(raw):
+            try:
+                candidate = json.loads(match.group(1).decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            if not _usable_cwd(candidate) or not in_project(candidate, project):
+                continue
+            # 工具结果里也可能嵌着 "cwd"，只有整行顶层的那个才是会话当时的目录
+            record = _record(raw)
+            if record is not None and record.get("cwd") == candidate:
+                return candidate
+    return None
 
 
 class _Head(NamedTuple):
@@ -340,7 +418,8 @@ def _scan_head(handle, has_tail_title: bool) -> _Head:
         if record is None:
             continue
         if not cwd_seen and isinstance(record.get("cwd"), str) and record["cwd"]:
-            # 只认第一个 cwd：它是启动目录。它不合法时宁可报“目录未知”，也不拿后面的目录顶替
+            # 只认第一个 cwd：它是启动目录（续聊目录另由 _resume_directory 定）。
+            # 它不合法时宁可报“目录未知”，也不拿后面的目录顶替
             cwd_seen = True
             cwd = record["cwd"] if _usable_cwd(record["cwd"]) else None
         if created is None:

@@ -1,5 +1,7 @@
 # multi-claude：跨账号、跨目录的会话查询 `sessions`
 
+> **2026-12-24 修订**：`directory` 改为续聊要进入的目录（对应记录所在的项目目录），第一个 `cwd` 另存为 `start_directory`；同一账号里的多份记录会标出最新与旧副本。原因与取法见 `docs/bugfix/fix-sessions-resume-dir.md`，下文 §1.1、§5.1.2 中“第一个 `cwd` 就是续聊目录”的说法以该文为准。
+
 > 2026-10-11 注记：代码已按方案实现（`sessions.py` 的 `list_sessions`、`read_session`、`clean_title`；`cli.py` 的 `cmd_sessions`、`_session_sources`、`_resolve_command_alias`；`tests/test_sessions.py` 29 例）。方案评审 2 轮收敛，意见已并入正文。基线：main `71dcd48`（v0.9.1）。
 
 ## 1. 背景
